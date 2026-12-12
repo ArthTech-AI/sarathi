@@ -52,7 +52,41 @@ Every guardrail is enforceable. No guessing.
 
 If no severity provided, assess automatically in Step 1.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write and append under `.claude/` in this
+skill (scope lock, baseline summary, behavior contract, incident record, bug patterns,
+knowledge-base appends, monitors) goes through the toolkit helper; it works
+interactively too:
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/.fix-behavior-contract.md" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/qa-knowledge/bug-patterns.md"
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it).
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls.
+- Code fixes in the project itself (outside `.claude/`) still use Edit/Write as usual.
+
 ## Execution Steps
+
+**Every step runs at every depth (non-negotiable).** Depth flags (`--lite`, `--hotfix`,
+`--full`…) change how many investigation agents run in Step 1 and how the Step 4b review is
+sized. They never remove a step. Steps 2 (scope lock file), 3 (behavior contract file),
+5 (differential tests), 7 (incident record + bug pattern + knowledge-graph write) and 8
+(completion verification) run even when the bug looks trivial or the fix is one line. A
+small bug makes these steps cheap; it never makes them optional. Skipping one because it
+"would add nothing" is a defect. If a step truly cannot run (e.g. no remote for the PR
+step), say which step, why, and what the user must do. Never summarize a skipped step as
+done.
 
 **Calibration hint (non-blocking).** Before the first step, run this
 deterministic file check. It only prints a hint: it never stops the skill,
@@ -809,8 +843,11 @@ between root and symptom that the fix must traverse}
 
 Save the scope lock to a file that the implementation step reads:
 ```bash
-# Write scope lock for the implementation agents
-cat > .claude/.fix-scope-lock.json << 'EOF'
+# Write scope lock for the implementation agents (through the state helper — see
+# "Writing state under `.claude/`")
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/.fix-scope-lock.json" <<'__ARTH_STATE_EOF__'
 {
   "bug": "{description}",
   "severity": "{severity}",
@@ -820,7 +857,7 @@ cat > .claude/.fix-scope-lock.json << 'EOF'
   "frozen_zone_patterns": ["migrations/*", "frontend/*", "*.lock"],
   "created_at": "{timestamp}"
 }
-EOF
+__ARTH_STATE_EOF__
 ```
 
 The implementation agent reads this and is BLOCKED from editing files outside fix_zone.
@@ -918,13 +955,19 @@ cd {project_root}
 # Frontend (if applicable, use detected test command)
 {frontend_test_command} 2>&1 | tee /tmp/fix-baseline-frontend.txt
 
-# Save pass/fail counts
-echo "Baseline captured at $(date)" > .claude/.fix-baseline-summary.txt
-grep -cE "passed|PASSED|ok|OK" /tmp/fix-baseline-backend.txt >> .claude/.fix-baseline-summary.txt || true
-grep -cE "failed|FAILED|FAIL|ERROR" /tmp/fix-baseline-backend.txt >> .claude/.fix-baseline-summary.txt || true
+# Save pass/fail counts (through the state helper — see "Writing state under `.claude/`")
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+{
+  echo "Baseline captured at $(date)"
+  grep -cE "passed|PASSED|ok|OK" /tmp/fix-baseline-backend.txt || true
+  grep -cE "failed|FAILED|FAIL|ERROR" /tmp/fix-baseline-backend.txt || true
+} | python3 -I "$LIB" file "$ROOT/.claude/.fix-baseline-summary.txt"
 ```
 
-Save to `.claude/.fix-behavior-contract.md` for the implementation and QA steps.
+Save to `.claude/.fix-behavior-contract.md` for the implementation and QA steps — one
+helper call (`python3 -I "$LIB" file "$ROOT/.claude/.fix-behavior-contract.md"` with the
+contract in a `<<'__ARTH_STATE_EOF__'` heredoc), not the Write tool.
 
 ---
 
@@ -1656,7 +1699,9 @@ PR exists, in issue #311's named skip zone; the Step 6.5 checklist makes a skip 
 
 After the PR is created, update the knowledge base:
 
-**Create incident record:**
+**Create incident record** (write it with ONE helper call — `python3 -I "$LIB" file
+"$ROOT/.claude/qa-knowledge/incidents/{date}-{slug}.md"` and a `<<'__ARTH_STATE_EOF__'`
+heredoc; see "Writing state under `.claude/`"):
 
 For standard fixes, `status: covered`. For `--hotfix` mode (where pre-merge depth
 checks may have been compressed), use the hotfix-specific schema below — the
@@ -1704,14 +1749,17 @@ follow_up_assignee: @{hotfix_author}
 
 **Update bug patterns:**
 ```bash
-# Append to .claude/qa-knowledge/bug-patterns.md
-echo "### {date} — {title}" >> .claude/qa-knowledge/bug-patterns.md
-echo "- Area: {affected_area}" >> .claude/qa-knowledge/bug-patterns.md
-echo "- Pattern: {root_cause_pattern}" >> .claude/qa-knowledge/bug-patterns.md
-echo "- Prevention: {test_type}" >> .claude/qa-knowledge/bug-patterns.md
+# Append to .claude/qa-knowledge/bug-patterns.md (through the state helper)
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+printf '%s\n' "### {date} — {title}" "- Area: {affected_area}" \
+  "- Pattern: {root_cause_pattern}" "- Prevention: {test_type}" \
+  | python3 -I "$LIB" append "$ROOT/.claude/qa-knowledge/bug-patterns.md"
 ```
 
-**Update knowledge base + knowledge graph** (dual write — KB file + KG node):
+**Update knowledge base + knowledge graph** (dual write — KB file + KG node; append
+to the KB files with `python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/<file>.md"`,
+not Edit or `>>`):
 - Append to `shared/conventions.md` if the bug revealed a coding convention violation
   + `kg-write.sh convention "{convention violation}" "fix"`
 - Append to `shared/domain.md` if the bug revealed a business rule not in code
@@ -1941,7 +1989,9 @@ loop runs unattended end-to-end, from error event to PR.
 
 ### Setup: Register the error Monitor
 
-Create `.claude/monitors/runtime-errors.json`:
+Create `.claude/monitors/runtime-errors.json` through the state helper
+(`python3 -I "$LIB" file "$ROOT/.claude/monitors/runtime-errors.json"` with the JSON in
+a `<<'__ARTH_STATE_EOF__'` heredoc; see "Writing state under `.claude/`"):
 ```json
 {
   "name": "runtime-error-watcher",

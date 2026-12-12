@@ -1,7 +1,7 @@
 ---
 name: design-spec-writer
 description: Writes a designer-facing design spec HTML file (.claude/specs/<feature>-design.html) from a PRD body + design-studio-think brief. Output is a standalone HTML page with horizontal flow diagrams for User Journeys, structured into 6 sections. Used by /planning (default).
-tools: Read, Write
+tools: Read, Write, Bash
 model: sonnet
 priority: 70
 ---
@@ -585,10 +585,25 @@ If any guardrail would be violated, fix it before writing. Do not write a partia
 
 ## Rules
 
-- Parse the PRD and brief fully from the task message inputs before writing anything. Do NOT use the Read tool — all inputs are inline in the task message. (The `Read` tool is listed in your frontmatter only for future extensibility; this version of the agent reads nothing from disk.)
+- Parse the PRD and brief fully from the task message inputs before writing anything. Do NOT use the Read tool — all inputs are inline in the task message. (The `Read` tool is listed in your frontmatter only for future extensibility; this version of the agent reads nothing from disk. `Bash` is there only for the one state-helper write below.)
 - Do not invent user stories not present in the PRD.
 - Do not fabricate design system tokens — cite only what appears in the design-studio-think brief that was passed inline.
 - Keep the spec designer-facing: use plain language, not implementation jargon.
-- The file must be complete in a single Write call — do not write sections incrementally.
+- The file must be complete in a single write — do not write sections incrementally.
+- Write it through the toolkit state helper in ONE Bash call, never the Write tool: `claude -p`
+  (unattended runs) denies Write/Edit and shell redirects for any `.claude/` path (#778).
+  Use Bash only for this one command:
+
+  ```bash
+  ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+  LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+  python3 -I "$LIB" file "$ROOT/<target output file path>" <<'__ARTH_STATE_EOF__'
+  <the complete file: frontmatter + HTML>
+  __ARTH_STATE_EOF__
+  ```
+
+  The quoted heredoc keeps `$` and backticks literal; the spec must never contain a line
+  equal to `__ARTH_STATE_EOF__`. A non-zero exit (3 = refused path) means the target path
+  is wrong — report it back, do not try another way.
 - Never write `spec_hash` with a real value — always leave it as `PENDING`. The calling skill's atomic-rename pattern (Decision 4) hides the temp file from the drift hook: you write to whatever path the skill gives you (likely a `.tmp` file outside the `.claude/specs/*.html` glob); the skill patches `spec_hash` and renames to the final `*-design.html` path. If you ever see `.html` directly in the target path (no `.tmp` suffix), that is a skill bug — write the spec anyway but flag the path back in your completion message.
 - Hash normalization contract: the `prd_hash` value you receive was computed by `hooks/lib/design-spec-drift.sh` using the SAME body-normalization as the existing `spec-drift-check.sh` (`' '.join(body.split())` before hashing). You copy the value verbatim — but if you ever need to reason about it, this is the canonical normalization.

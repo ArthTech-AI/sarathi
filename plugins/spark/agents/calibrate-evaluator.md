@@ -33,7 +33,9 @@ Return a structured evaluation with these sections:
 {one row per evaluated agent/skill}
 
 ### Recommended Categories
-{list of install.sh categories with reasons}
+{list of install.sh categories with reasons; use ONLY these names:
+ core strategy development quality operations hooks guardrails router railway
+ superpowers research consulting observability memory}
 
 ### Recommended MCP Servers
 {table: server | package | why | env_var needed}
@@ -56,23 +58,33 @@ If agent/skill directory is missing or empty, report it as an error field and re
 
 ## How It Works
 
+### 0. Resolve the toolkit root (TK)
+
+- **Plugin install** (the usual case): TK = `${CLAUDE_PLUGIN_ROOT}`. Claude Code replaces
+  that text with the plugin's directory, which holds `agents/`, `skills/` and `hooks/`.
+- **Git-clone install**: if that text is still literal, empty, or the directory has no
+  `agents/`, TK = `~/.claude-agents`.
+
+Use Glob on `TK/agents/*.md` to confirm. Only if BOTH roots have no agents, report the
+error field described above. Never score from memory.
+
 ### 1. Read ALL Agent Definitions
 
-Read every file in `~/.claude-agents/agents/*.md`:
+Read every file in `TK/agents/*.md`:
 - Parse frontmatter: `name`, `description`, `tools`, `model`
 - Read full body to understand what the agent does
 - Extract: tech stacks handled, project signals it looks for, CLAUDE.md sections it reads
 
 ### 2. Read ALL Skill Definitions
 
-Read every file in `~/.claude-agents/skills/*/SKILL.md`:
+Read every file in `TK/skills/*/SKILL.md`:
 - Parse frontmatter and body
 - Extract: what it does, what it chains to, what project state it needs
 - Map dependencies: `/implement` needs `/planning`, `/qa` reads Test Commands, etc.
 
 ### 3. Read ALL Hook Definitions
 
-Read header comments from `~/.claude-agents/hooks/*.sh`:
+Read header comments from `TK/hooks/*.sh`:
 - Understand what each hook does
 - Identify which hooks are relevant for this project
 

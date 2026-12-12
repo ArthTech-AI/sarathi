@@ -16,6 +16,32 @@ code bug. `/incident` figures it out for you.
 
 **Flow: Classify → Parallel Diagnosis → Correlate → Challenge → Verdict → Route → Resolve → Learn**
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (incident reports, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## When to Use
 
 - "The site is down"
@@ -597,7 +623,7 @@ After infra fix, quick sanity check:
 
 ### 5.2: Write incident report
 
-Create `.claude/qa-knowledge/incidents/{date}-{slug}.md`:
+Create `.claude/qa-knowledge/incidents/{date}-{slug}.md` (via the state helper):
 
 ```markdown
 ---
@@ -636,14 +662,14 @@ resolved_by: {/sre, /ci-fix, /fix, /restart}
 
 ### 5.3: Update knowledge base + knowledge graph (dual write)
 
-- Append to `.claude/knowledge/agents/sre.md`: incident summary + resolution
+- Append to `.claude/knowledge/agents/sre.md` (via the state helper): incident summary + resolution
   + `kg-write.sh domain "incident: {slug} — {root_cause}" "incident"`
-- If new pattern discovered: append to `.claude/qa-knowledge/bug-patterns.md`
+- If new pattern discovered: append to `.claude/qa-knowledge/bug-patterns.md` (via the state helper)
   + `kg-write.sh domain "bug pattern: {pattern} in {area}" "incident"`
 - If the diagnosis was wrong (routed to wrong skill): note the misclassification
   so future triage is more accurate
   + `kg-write.sh domain "misclassification: {symptoms} → was {wrong}, actually {right}" "incident"`
-- Append to `.claude/knowledge/skills/incident.md`: challenge effectiveness data —
+- Append to `.claude/knowledge/skills/incident.md` (via the state helper): challenge effectiveness data —
   whether the challenger caught a real issue, whether the primary hypothesis was correct,
   and the final confidence score.
 
@@ -933,7 +959,7 @@ After resolution, analyze the incident for patterns:
 
 ### Write learning to knowledge base
 
-After every incident, append to `.claude/knowledge/skills/incident.md`:
+After every incident, append to `.claude/knowledge/skills/incident.md` (via the state helper):
 
 ```markdown
 ### {date} — {title} ({severity}, {type})

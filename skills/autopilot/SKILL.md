@@ -14,6 +14,32 @@ Runs a continuous work loop: assess → plan → implement → QA → PR → wai
 Acts like a junior engineer — takes initiative on scoped work, escalates when unsure,
 never merges without human approval.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (workflow state, incident records, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Arguments
 
 - `issue-number` (optional): Start with a specific issue. If omitted, ranks the backlog
@@ -386,7 +412,7 @@ naturally stops the auto-loop.
 
 2. Compute `SESSION_CONTEXT_HASH = sha256(SESSION_CONTEXT)`.
 
-3. Persist into the workflow state file (`.claude/.autopilot-state.json`):
+3. Persist into the workflow state file (`.claude/.workflow-state.json`) (via the state helper):
    ```json
    {
      "session_context": {
@@ -1101,13 +1127,13 @@ gh run list --branch main --limit 1 --json conclusion,status,databaseId
        --body "Automated rollback — PR #N caused CI failure on main. Original issue remains open."
      ```
   c. Reopen the original issue with a comment: "Reverted — CI failure: [error summary]"
-  d. Record the incident in `.claude/qa-knowledge/incidents/{date}-autopilot-rollback-{issue}.md`
+  d. Record the incident in `.claude/qa-knowledge/incidents/{date}-autopilot-rollback-{issue}.md` (via the state helper)
   e. Report to user: "ROLLBACK: PR #275 broke main CI. Reverted. Issue #141 reopened."
   f. Move to next item (do not retry the same issue without human guidance)
 
 2. **Write learnings (dual write — KB + KG):**
 
-Append to `.claude/knowledge/skills/autopilot.md`:
+Append to `.claude/knowledge/skills/autopilot.md` (via the state helper):
 ```
 ### {date} — #{issue_number} ({type})
 **Risk**: {score}/12 | **Agents**: {count} | **QA attempts**: {N}

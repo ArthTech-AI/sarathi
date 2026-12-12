@@ -70,7 +70,16 @@ Usage:
      exactly these files, 3 = refused, 4 = can't load. (`check` = `verify`.)
   compose-loopback.py up      FILE...   verify, then `docker compose -f ... up -d`
      on the same list (--project-directory = first file's dir) only if verify
-     returned 0; 5 = compose up itself failed, 3 = containers still LAN-bound after up.
+     returned 0; 5 = compose up itself failed, 3 = containers still LAN-bound after up,
+     6 = refused: a container this file set names (container_name) or a container of
+     its compose project already belongs to ANOTHER install (another directory, e.g.
+     a second HOME on the same machine). `up` would recreate it and take it over, so
+     nothing is started; the other install is not touched (#779).
+  compose-loopback.py owner   DIR       who owns the Arth stack this machine is running,
+     checked before setup offers to install one: 0 = no Arth stack container exists,
+     20 = it belongs to DIR (this install), 21 = it belongs to another install (each
+     printed as FOREIGN <name> <project> <working dir>; setup explains and stops, it
+     never attaches to another install's stack), 4 = Docker can't be asked.
   Files are given in compose order (base first, then overrides), as `-f A -f B`.
   migrate skips missing files; verify requires every file it is given.
 Stdlib only.
@@ -1092,6 +1101,57 @@ def running_exposed() -> list[str]:
     return out
 
 
+# The container names and compose project the /otel-setup template uses. Existing
+# installs keep these names; ownership is decided by compose's own labels instead.
+STACK_CONTAINERS = tuple(n for n in os.environ.get(
+    "COMPOSE_LOOPBACK_STACK_CONTAINERS", "arthai-db,arthai-intelligence,arthai-watchtower").split(",") if n)
+STACK_PROJECT = os.environ.get("COMPOSE_LOOPBACK_STACK_PROJECT", "arthai")
+LABEL_PROJECT = "com.docker.compose.project"
+LABEL_WORKDIR = "com.docker.compose.project.working_dir"
+
+
+def _same_dir(a: str, b: str) -> bool:
+    return bool(a) and bool(b) and os.path.realpath(a) == os.path.realpath(b)
+
+
+def stack_containers(names, project: str):
+    """(rows, None) for every container (any state) whose name is in `names` or whose
+    compose project is `project`: (name, project, working_dir). (None, reason) when
+    Docker can't be asked; callers fail closed on that."""
+    fmt = ("{{.Names}}\t{{.Label \"%s\"}}\t{{.Label \"%s\"}}" % (LABEL_PROJECT, LABEL_WORKDIR))
+    try:
+        r = subprocess.run(["docker", "container", "ls", "-a", "--no-trunc", "--format", fmt],
+                           capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return None, "docker not found"
+    except subprocess.TimeoutExpired:
+        return None, "docker container ls did not complete"
+    if r.returncode != 0:
+        return None, "docker container ls failed: " + (r.stderr or r.stdout).strip()
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            # A label containing a tab makes the row unparseable: fail closed
+            # rather than hide a container from the ownership gate.
+            return None, "docker container ls returned an unparseable row"
+        name, proj, wd = (x.strip() for x in parts)
+        if name in names or (project and proj == project):
+            rows.append((name, proj, wd))
+    return rows, None
+
+
+def foreign(rows, project_dir: str):
+    """Rows owned by another install: not created by compose from project_dir."""
+    return [r for r in rows if not _same_dir(r[2], project_dir)]
+
+
+def print_foreign(rows):
+    for name, proj, wd in rows:
+        owner = f"compose project '{proj}' in {wd}" if proj and wd else "not created by docker compose"
+        print(f"  {name}: {owner}")
+
+
 def verify(files: list[str], check_running: bool = True) -> int:
     """Start gate: Docker's resolved model of EXACTLY these files. 0 = safe to
     start, 3 = refused (published beyond loopback, LAN-attached networking, a
@@ -1151,9 +1211,34 @@ def print_problems(items):
     print("  Everything must publish on 127.0.0.1 only. " + NO_LAN_MSG)
 
 
+def owner(install_dir: str) -> int:
+    """Whose Arth stack is on this machine, decided by compose labels, not by
+    whatever answers on :4319 (another install's engine answers there too).
+
+    21 = another install's stack. Callers never attach to it (no telemetry is sent
+    to a stack this install did not start: owner decision on #782, in line with
+    the 2026-11-29 no-LAN-opt-in rule); they explain and stop."""
+    rows, err = stack_containers(set(STACK_CONTAINERS), STACK_PROJECT)
+    if err:
+        print(f"UNKNOWN {err}")
+        return 4
+    if not rows:
+        print("NONE")
+        return 0
+    others = foreign(rows, install_dir)
+    if not others:
+        print(f"OURS {install_dir}")
+        return 20
+    for name, proj, wd in others:
+        print(f"FOREIGN {name} {proj or '-'} {wd or '-'}")
+    return 21
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "owner":
+        return owner(argv[2])
     if len(argv) < 3 or argv[1] not in ("check", "migrate", "verify", "up"):
-        print("usage: compose-loopback.py migrate|verify|up|check FILE...", file=sys.stderr)
+        print("usage: compose-loopback.py migrate|verify|up|check FILE... | owner DIR", file=sys.stderr)
         return 2
     mode = argv[1]
     if mode in ("verify", "check"):  # check is the old name for verify
@@ -1163,7 +1248,28 @@ def main(argv: list[str]) -> int:
         rc = verify(files, check_running=False)  # up is what replaces stale containers
         if rc != 0:
             return rc
-        args = ["docker", "compose", "--project-directory", os.path.dirname(os.path.abspath(files[0]))]
+        project_dir = os.path.dirname(os.path.abspath(files[0]))
+        # #779: never adopt another install's containers. With the same container
+        # names (or the same project name) `up` would recreate them from THIS file
+        # set: a second HOME would take over the first one's stack and volume.
+        cfg, err = docker_config(files, project_dir)
+        if err:
+            print(f"ERROR: not safe to start: {err}")
+            return 4
+        names = {s.get("container_name") for s in (cfg.get("services") or {}).values()
+                 if isinstance(s, dict) and s.get("container_name")}
+        rows, err = stack_containers(names, cfg.get("name") or "")
+        if err:
+            print(f"ERROR: not starting: can't check which install owns the containers ({err})")
+            return 4
+        others = foreign(rows, project_dir)
+        if others:
+            print("ERROR: not starting: another install on this machine owns these containers:")
+            print_foreign(others)
+            print(f"  Starting {project_dir} would recreate them and take that install over.")
+            print("  Use the running stack's endpoint instead, or stop that install first.")
+            return 6
+        args = ["docker", "compose", "--project-directory", project_dir]
         for f in files:
             args += ["-f", f]
         print("Starting the stack (gated): " + ", ".join(files))

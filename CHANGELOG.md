@@ -9,6 +9,53 @@ pull request.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-12
+
+### Changed
+
+- The copyright holder in `LICENSE` notices and `NOTICE` is Arth AI LLC.
+
+### Fixed
+
+- Unattended runs (`claude -p`, CI, autopilot) now get through the core flow:
+  `/calibrate`, `/planning`, `/implementation-plan` and `/fix`. Claude Code
+  refuses direct writes under a project's `.claude/` in those runs, so the
+  skills write their state through a small helper that accepts only toolkit
+  state files. The helper never writes Claude Code settings, hooks, `.git`,
+  `CLAUDE.md`, `.mcp.json`, the toolkit's own code, or any file a hook runs
+  as shell.
+- `/calibrate` scores the toolkit's agents and skills in a plugin install
+  (it only looked in a git-clone install before).
+- An unattended `/calibrate` no longer stops to ask for `/otel-setup` or for
+  install choices. It writes the profile, knowledge base and knowledge graph,
+  installs nothing, and says how to install the recommendations.
+- `/planning`, `/implementation-plan`, `/fix` and `/implement` run every step
+  at any task size, including the agents, the design spec, the scope lock and
+  the knowledge-base write-back. The plan's debate record lists only the
+  agents that actually ran.
+- The session-end telemetry hook no longer reports "Hook cancelled": it
+  records the session and hands the upload to a background worker.
+- `/calibrate`'s installer finds the plugin's own command-line tool, so it no
+  longer skips categories in a plugin install.
+- `/otel-setup` decides which install owns a running telemetry stack from
+  Docker's labels, and never attaches to another install's stack.
+
+### Known issues
+
+- `/arth-setup`, `/decisions-setup`, `/otel-setup`, `/welcome` and the
+  `/extensions-*` skills still ask for approval when they write under
+  `.claude/`. Run them in an interactive session.
+- `/otel-setup` may not name a telemetry stack that another install on the
+  same machine already runs before asking its questions. It still refuses to
+  start a second stack.
+- An unattended `/calibrate` installs no categories, MCP servers or hooks.
+  Re-run it interactively, or set `ARTH_INSTALL_CHOICE=all`.
+- Without the optional memory CLI, `/calibrate` reports that it skipped the
+  knowledge export.
+- `/calibrate` leaves the `CLAUDE.md` placeholder sections for `/scan` to fill.
+- After `/plugin uninstall`, Claude Code keeps its plugin cache under
+  `~/.claude/plugins/cache/`.
+
 ## [1.0.0]
 
 First public release of Arth Sarathi under the Apache License 2.0.
@@ -27,5 +74,6 @@ First public release of Arth Sarathi under the Apache License 2.0.
   `CONTRIBUTING.md` (DCO sign-off), `CODE_OF_CONDUCT.md`, `SECURITY.md` and
   `GOVERNANCE.md`.
 
-[Unreleased]: https://github.com/ArthTech-AI/sarathi/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ArthTech-AI/sarathi/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/ArthTech-AI/sarathi/compare/v1.0.3...v1.0.4
 [1.0.0]: https://github.com/ArthTech-AI/sarathi/releases/tag/v1.0.0

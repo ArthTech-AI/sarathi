@@ -10,6 +10,32 @@ trigger: "implement|build from plan|start building|execute plan|let.s code|ready
 
 Automates the implementation team workflow into a single command.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (the verification breadcrumb, phase state, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Argument Parsing
 
 - `feature-name`: Required. Kebab-case name (used in team name `impl-{feature-name}`).
@@ -59,10 +85,18 @@ Example non-interactive error (multi-phase, deferred — fires in Step 1a):
 
 At the start of skill execution (after argument parsing), write a breadcrumb:
 ```bash
-echo "implement" > .claude/verification-pending
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+printf 'implement\n' | python3 -I "$LIB" file "$ROOT/.claude/verification-pending"
 ```
 
 ## Execution Steps
+
+**Every step runs, at any plan size (non-negotiable).** Spawn the team, run QA and the
+red-team rounds the flags call for, and run the completion verifier, even for a one-task plan.
+Doing the work yourself instead of spawning, or skipping a step because it "would add
+nothing", is a defect (e2e 2026-12-12: /planning, /implementation-plan and /fix all took that
+shortcut). If a step truly cannot run, name it and the reason in the summary.
 
 **Calibration hint (non-blocking).** Before the first step, run this
 deterministic file check. It only prints a hint: it never stops the skill,
@@ -418,7 +452,7 @@ These are shared across all phases — do NOT re-run them per phase.
 **Before each phase iteration:**
 1. Set `CURRENT_PHASE` = current phase from `PHASE_LIST`
 2. Update state: `PHASE_STATE[CURRENT_PHASE].status = "in_progress"`, `started_at = ISO timestamp`
-3. Write `PHASE_STATE` to `.claude/plans/{feature-name}.state.json`
+3. Write `PHASE_STATE` to `.claude/plans/{feature-name}.state.json` (`python3 -I "$LIB" file …`, see "Writing state under `.claude/`")
 4. Print: `--- Starting Phase {N}: {title} ---`
 
 **Execute scoped Steps 2-7 for this phase** (see below — each step scopes to `CURRENT_PHASE`).
@@ -1407,7 +1441,9 @@ bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decision
 
 After the verifier runs, remove the breadcrumb:
 ```bash
-rm -f .claude/verification-pending 2>/dev/null
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" remove "$ROOT/.claude/verification-pending" 2>/dev/null
 ```
 
 ### 7. Cleanup Implementation Team

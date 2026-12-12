@@ -18,6 +18,32 @@ accumulates over time.
 > This implementation adapts it for the claude-agents toolkit with integrated
 > context loading, agent workflows, and project knowledge base interop.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (every file under `.claude/wikis/`, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Architecture
 
 Three layers per wiki:
@@ -70,8 +96,10 @@ Scaffold a new wiki. Creates the directory structure and generates an initial sc
 
 1. Validate topic name (kebab-case, no spaces):
    ```bash
-   mkdir -p .claude/wikis/{topic}/raw/assets
-   mkdir -p .claude/wikis/{topic}/wiki/pages
+   ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+   LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+   python3 -I "$LIB" ensure-dir "$ROOT/.claude/wikis/{topic}/raw/assets"
+   python3 -I "$LIB" ensure-dir "$ROOT/.claude/wikis/{topic}/wiki/pages"
    ```
 
 2. Ask the user with AskUserQuestion:
@@ -79,7 +107,7 @@ Scaffold a new wiki. Creates the directory structure and generates an initial sc
 
    Store response as `WIKI_FOCUS`.
 
-3. Generate `.claude/wikis/{topic}/schema.md`:
+3. Generate `.claude/wikis/{topic}/schema.md` (via the state helper):
 
    ```markdown
    # Schema: {topic}
@@ -130,7 +158,7 @@ Scaffold a new wiki. Creates the directory structure and generates an initial sc
    mentioned terms, missing cross-references, data gaps.
    ```
 
-4. Generate `.claude/wikis/{topic}/wiki/index.md`:
+4. Generate `.claude/wikis/{topic}/wiki/index.md` (via the state helper):
 
    ```markdown
    # {Topic} Wiki — Index
@@ -144,7 +172,7 @@ Scaffold a new wiki. Creates the directory structure and generates an initial sc
    _No pages yet. Run `/wiki-knowledge-base ingest {topic}` after adding sources to `raw/`._
    ```
 
-5. Generate `.claude/wikis/{topic}/wiki/log.md`:
+5. Generate `.claude/wikis/{topic}/wiki/log.md` (via the state helper):
 
    ```markdown
    # {Topic} Wiki — Log
@@ -209,7 +237,7 @@ posts, competitor pages, or any URL that returns 403 to automated requests.
 
    f. Write the content as markdown to `raw/`:
    ```
-   Write(.claude/wikis/{topic}/raw/{slug}.md)
+   python3 -I "$LIB" file "$ROOT/.claude/wikis/{topic}/raw/{slug}.md"   # content on stdin; not the Write tool
    ```
    Include a source header:
    ```markdown
@@ -252,7 +280,7 @@ posts, competitor pages, or any URL that returns 403 to automated requests.
 back to `WebFetch`. If that also fails (403), tell the user to:
 1. Open the URL in their browser
 2. Use Obsidian Web Clipper to save as markdown
-3. Move the file to `.claude/wikis/{topic}/raw/`
+3. Move the file to `.claude/wikis/{topic}/raw/` (via the state helper)
 
 ---
 
@@ -522,8 +550,8 @@ loading phase. See [context-loading.md](context-loading.md) for the full protoco
 ### Wiki → Project KB Feedback Loop
 
 When skills discover domain insights from wiki pages during their work:
-- New domain rules → append to `.claude/knowledge/shared/domain.md` (existing pattern)
-- New architecture decisions → append to `.claude/knowledge/shared/decisions.md`
+- New domain rules → append to `.claude/knowledge/shared/domain.md` (via the state helper) (existing pattern)
+- New architecture decisions → append to `.claude/knowledge/shared/decisions.md` (via the state helper)
 - The wiki researches; the project KB applies. They reinforce each other.
 
 ## Cost Routing

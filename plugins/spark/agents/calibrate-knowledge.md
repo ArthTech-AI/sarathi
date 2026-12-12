@@ -21,9 +21,26 @@ Can run with partial data — if scanner/profiler results are sparse, create str
 
 **CRITICAL — Existing Knowledge Preservation:**
 Before writing ANY knowledge file, check if it already exists:
-- If the file exists AND contains a `## Learned from Use` section with entries below it: use the `Edit` tool to update ONLY the scan-seeded `##` sections that appear ABOVE `## Learned from Use`. NEVER overwrite "Learned from Use" entries — these are user-validated corrections from prior sessions and are more valuable than scan-derived data.
-- If the file exists but has no "Learned from Use" entries: safe to overwrite with `Write`.
-- If the file does not exist: create it with `Write`.
+- If the file exists AND contains a `## Learned from Use` section with entries below it: read the file, splice the updated scan-seeded `##` sections that appear ABOVE `## Learned from Use`, and write the whole file back through the helper — never the Edit tool. NEVER overwrite "Learned from Use" entries — these are user-validated corrections from prior sessions and are more valuable than scan-derived data.
+- If the file exists but has no "Learned from Use" entries: safe to overwrite (through the helper).
+- If the file does not exist: create it (through the helper).
+
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies the Write/Edit tools for any `.claude/` path (sensitive-file rule).
+Write every knowledge file through the toolkit helper:
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/knowledge/shared/conventions.md" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+```
+
+- Use a UNIQUE delimiter; a content line equal to it would end the heredoc and run the
+  rest as shell.
+- The helper writes only toolkit state paths; exit 3 = refused.
 
 This applies to ALL modes including `full`. A forced full re-calibration re-scans the project but must NOT destroy accumulated knowledge.
 

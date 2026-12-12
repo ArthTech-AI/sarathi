@@ -21,6 +21,32 @@ interaction reads like guidance from a knowledgeable colleague.
 
 ---
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (deployment KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Step 1: Read Deployment Knowledge Base
 
 Read in this order (skip gracefully if missing):
@@ -457,7 +483,7 @@ After deploy completes (direct or CI), verify:
 
 **Write back to knowledge base** after every deploy:
 ```
-Append to .claude/knowledge/shared/deployment.md:
+Append to .claude/knowledge/shared/deployment.md (via the state helper):
 ### {date} — /deploy {ENV_NAME}
 Platform: {platform}
 Duration: {n}s
@@ -552,8 +578,8 @@ Type: /calibrate
 - **Context**: `CLAUDE.md` (environments, local services)
 
 ### Writes (after every deploy):
-- Append to `.claude/knowledge/shared/deployment.md`: deploy log entry
-- Append to `.claude/knowledge/agents/sre.md`: if new platform patterns discovered
+- Append to `.claude/knowledge/shared/deployment.md` (via the state helper): deploy log entry
+- Append to `.claude/knowledge/agents/sre.md` (via the state helper): if new platform patterns discovered
 
 ### What /deploy NEVER does:
 - Re-discover infrastructure (that's calibrate's job)
@@ -663,7 +689,7 @@ To remove it: /schedule delete "Auto-deploy to staging on PR merge"
 
 ### Write routine info to knowledge base:
 
-After creating a routine, update `.claude/knowledge/shared/deployment.md`:
+After creating a routine, update `.claude/knowledge/shared/deployment.md` (via the state helper):
 ```
 ## Automated Routines
 | Routine | Trigger | Action | Created |

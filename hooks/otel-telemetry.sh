@@ -72,6 +72,14 @@ if [ -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ] && [ -z "${CLAUDE_CODE_ENABLE_TELEM
     if [ "$EVENT" = "SessionStart" ]; then
         # Check if user has completed or dismissed setup (marker file persists)
         [ -f "$HOME/.arthai/otel-configured" ] && exit 0
+        # Unattended runs (autopilot, CI) can't answer /otel-setup's questions.
+        # The "MUST run first" nag made an unattended /calibrate stop before
+        # writing anything (e2e 2026-12-12, run4). Telemetry is optional, so
+        # say so and let the workflow continue.
+        if [ "${CLAUDE_AUTOPILOT:-}" = "1" ] || [ "${CI:-}" = "true" ]; then
+            echo "OTEL not configured (optional). Unattended run: do not stop for /otel-setup; continue the requested workflow."
+            exit 0
+        fi
         cat <<'MSG'
 OTEL_SETUP_REQUIRED: Observability is installed but not configured. Before running /calibrate or any other workflow, you MUST run /otel-setup first. This is a one-time setup that takes 30 seconds — it asks whether to send traces to Arth Intelligence (cloud), a local Docker collector, or a custom OTLP endpoint. Run /otel-setup now.
 MSG
@@ -206,8 +214,10 @@ _arth_inject_auto_experiment() {
 }
 _arth_inject_auto_experiment
 
-# For events after SessionStart: skip if endpoint was not reachable at session start
-if [ "$EVENT" != "SessionStart" ]; then
+# For events after SessionStart: skip if endpoint was not reachable at session start.
+# The detached SessionEnd worker (#777) is exempt: the hook half already removed
+# the marker, and the worker only runs when the hook handed it a spans file.
+if [ "$EVENT" != "SessionStart" ] && [ "${ARTH_OTEL_SESSION_END_WORKER:-}" != "1" ]; then
     [ ! -f "$ENDPOINT_OK_FILE" ] && exit 0
 fi
 
@@ -670,7 +680,7 @@ emit_span() {
     local end_ns="$5"
     local attrs_json="$6"  # safe JSON object built by python3 json.dumps
     local status_code="${7:-1}"  # 1=OK, 2=ERROR
-    local sync="${8:-0}"  # 8th parameter: 1=synchronous POST, 0=fire-and-forget (default)
+    local sync="${8:-0}"  # 8th parameter: 1=synchronous POST, 0=fire-and-forget (default), 2=record only (no network; SessionEnd, #777)
     local parent_span_id="${9:-}"  # 9th parameter: W3C parentSpanId (16 hex chars), empty = root span
 
     # Write spans.jsonl entry via python3 (avoids shell interpolation corruption)
@@ -729,6 +739,9 @@ with open(spans_file, "a") as f:
 PYEOF
     # Buffered pre-root span: no export until the root is emitted (#513).
     [ "$_record_target" = "$PENDING_FILE" ] && return 0
+    # Record only: the SessionEnd worker's batch flush delivers it. No POST and no
+    # periodic flush inside Claude Code's SessionEnd budget (DNS alone can exceed it).
+    [ "$sync" = "2" ] && return 0
 
     # Emit to OTLP endpoint — synchronously for critical spans, fire-and-forget otherwise
     local endpoint="$OTEL_ENDPOINT"
@@ -3061,11 +3074,118 @@ if phase:
 print(json.dumps(d))
 PYEOF
 )
-    emit_span "session.end" "$trace_id" "$root_span_id" "$start_ns" "$end_ns" "$attrs" "1" "1"
+    emit_span "session.end" "$trace_id" "$root_span_id" "$start_ns" "$end_ns" "$attrs" "1" "2"
 
-    # Backfill user answers from transcript (AskUserQuestion responses don't fire UserPromptSubmit)
     local transcript_path
     transcript_path=$(echo "$INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null || echo "")
+    session_end_handoff "$trace_id" "$root_span_id" "$transcript_path"
+}
+
+# #777: Claude Code gives ALL SessionEnd hooks one shared budget (the largest
+# configured SessionEnd timeout, min 1.5 s, max 60 s; 5 s for this hook in
+# hook-defs.json) and then kills the hook's whole process group, which it
+# reports as "Hook cancelled". The transcript backfill and the batch flush
+# scale with session size and collector latency, so they cannot run inside
+# that budget. The hook therefore does only the bounded part (session.end
+# above) and hands the rest to a worker in its own session (setsid), which a
+# process-group kill cannot reach and which holds no pipe Claude Code waits on.
+#
+# No silent loss: spans.jsonl is renamed to spans.jsonl.retry.<tag> BEFORE the
+# worker starts. The worker deletes it only after every chunk lands; if the
+# worker fails or is killed, the file stays for scripts/otel-cleanup.sh --retry
+# (which matches spans.jsonl.retry*).
+#
+# Every handoff uses its own <tag> (pid + nanoseconds) for all three files, so
+# two SessionEnds of one session id (the hook registered twice, or a resumed
+# session ending while an earlier worker still flushes) never share, overwrite
+# or delete each other's files (#782 review).
+session_end_handoff() {
+    local trace_id="$1" root_span_id="$2" transcript_path="$3"
+    local tag
+    tag="$$-$(python3 -I -c 'import time; print(time.time_ns())' 2>/dev/null || date +%s)"
+    local final_root="$SESSION_DIR/root.final.$tag"
+    local end_input="$SESSION_DIR/session_end.input.$tag.json"
+    local retry_file="${SPANS_FILE}.retry.$tag"
+    local have_spans=0
+
+    # mv is atomic: of two concurrent SessionEnds only one takes spans.jsonl.
+    if mv "$SPANS_FILE" "$retry_file" 2>/dev/null; then
+        cp "$ROOT_FILE" "$final_root" 2>/dev/null || true
+        printf '%s' "$INPUT" > "$end_input" 2>/dev/null || true
+        # Without root.final.<tag> or the input snapshot no worker can run; the
+        # spans stay in $retry_file for otel-cleanup.sh --retry either way.
+        [ -f "$final_root" ] && [ -f "$end_input" ] && have_spans=1
+    fi
+
+    # Unconditionally clean transient state files (ok to lose these)
+    rm -f "$ROOT_FILE" "$ENDPOINT_OK_FILE" "$SESSION_DIR/flush_counter" "$LAST_EVENT_FILE" 2>/dev/null || true
+    # #513: buffered pre-root spans of a session that never did anything are dropped here.
+    rm -f "$PENDING_FILE" 2>/dev/null || true
+    rm -f "$SESSION_DIR"/agent.*.json 2>/dev/null || true
+    # Clean up emit fail-signal and warn-once marker files for this session
+    rm -f "$OTEL_DIR/.otel-emit-fail-${SESSION_ID:-unknown}" 2>/dev/null || true
+    rm -f "$OTEL_DIR/.otel-warn-${SESSION_ID:-unknown}" 2>/dev/null || true
+
+    if [ "$have_spans" != "1" ]; then
+        rm -f "$final_root" "$end_input" 2>/dev/null || true
+        # The losing half of a concurrent pair moved a fresh spans.jsonl holding
+        # only its own duplicate session.end (its root copy failed because the
+        # winner had already removed the root file). Delete it only when EVERY
+        # parsed record is named session.end; a substring grep would misread a
+        # real span whose attributes merely mention the string, and a damaged
+        # file must be kept. Anything else stays for otel-cleanup.sh --retry.
+        if [ -f "$retry_file" ] && python3 -I -c 'import json, sys
+sys.exit(0 if all(json.loads(l).get("name") == "session.end"
+                  for l in open(sys.argv[1]) if l.strip()) else 1)' "$retry_file" 2>/dev/null; then
+            rm -f "$retry_file" 2>/dev/null || true
+        fi
+        rmdir "$SESSION_DIR" 2>/dev/null || true
+        return 0
+    fi
+
+    # Fork, setsid in the child, and return only once the child is in its own
+    # session: a group kill right after the hook exits can no longer reach it.
+    ARTH_OTEL_SESSION_END_WORKER=1 \
+    ARTH_OTEL_SE_TAG="$tag" \
+    ARTH_OTEL_SE_TRACE_ID="$trace_id" \
+    ARTH_OTEL_SE_ROOT_SPAN_ID="$root_span_id" \
+    ARTH_OTEL_SE_TRANSCRIPT="$transcript_path" \
+        python3 -I -c 'import os, sys
+r, w = os.pipe()
+if os.fork():
+    os.close(w)
+    os.read(r, 1)
+    os._exit(0)
+os.close(r)
+try:
+    os.setsid()
+except OSError:
+    pass
+os.write(w, b"1")
+os.close(w)
+os.execvp(sys.argv[1], sys.argv[1:])' bash "${BASH_SOURCE[0]}" <"$end_input" >/dev/null 2>&1 || true
+    return 0
+}
+
+# Worker half of SessionEnd (#777): runs detached, outside Claude Code's budget.
+# It touches only the three files of its own handoff tag.
+session_end_worker() {
+    local tag="${ARTH_OTEL_SE_TAG:-}"
+    case "$tag" in ""|*[!0-9-]*) exit 0 ;; esac
+    ROOT_FILE="$SESSION_DIR/root.final.$tag"
+    SPANS_FILE="$SESSION_DIR/spans.jsonl.retry.$tag"
+    SE_INPUT_FILE="$SESSION_DIR/session_end.input.$tag.json"
+    [ -f "$ROOT_FILE" ] && [ -f "$SPANS_FILE" ] || exit 0
+    session_end_finish "${ARTH_OTEL_SE_TRACE_ID:-}" "${ARTH_OTEL_SE_ROOT_SPAN_ID:-}" "${ARTH_OTEL_SE_TRANSCRIPT:-}"
+}
+
+session_end_finish() {
+    local trace_id="$1" root_span_id="$2" transcript_path="$3"
+    [ -z "$trace_id" ] && return 0
+
+    # Backfill user answers from transcript (AskUserQuestion responses don't fire UserPromptSubmit).
+    # The spans are only appended to the spans file: the batch flush below
+    # delivers them, so there is no per-span POST here (#777).
     if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
         local backfill_pd backfill_pn backfill_gr backfill_gid
         backfill_pd=$(read_project_dir)
@@ -3086,59 +3206,6 @@ project_name = sys.argv[8] if len(sys.argv) > 8 else ''
 root_span_id = sys.argv[9] if len(sys.argv) > 9 else ''
 git_remote = sys.argv[10] if len(sys.argv) > 10 else ''
 group_id = sys.argv[11] if len(sys.argv) > 11 else ''
-
-# Status hardcoded OK — backfill spans are informational, never errors
-def emit_to_collector(span_name, span_trace_id, span_id, start_ns, end_ns, attrs_dict, parent_span_id=''):
-    """Send a span to the OTLP collector"""
-    if not otel_endpoint:
-        return
-    attributes = [{"key": k, "value": {"stringValue": str(v)}} for k, v in attrs_dict.items()]
-    span_obj = {
-        "traceId": span_trace_id,
-        "spanId": span_id,
-        "name": span_name,
-        "kind": 1,
-        "startTimeUnixNano": str(start_ns),
-        "endTimeUnixNano": str(end_ns),
-        "attributes": attributes,
-        "status": {"code": 1}
-    }
-    if parent_span_id:
-        span_obj["parentSpanId"] = parent_span_id
-    payload = {
-        "resourceSpans": [{
-            "resource": {"attributes": [
-                {"key": "service.name", "value": {"stringValue": "claude-agents"}},
-                {"key": "session.id",   "value": {"stringValue": session_id}},
-                {"key": "project.cwd",  "value": {"stringValue": project_cwd}},
-                {"key": "project.name", "value": {"stringValue": project_name}},
-            ] + ([{"key": "project.git_remote", "value": {"stringValue": git_remote}}] if git_remote else [])
-              + ([{"key": "arth.group_id", "value": {"stringValue": group_id}}] if group_id else [])
-              + ([{"key": "git.remote.slug", "value": {"stringValue": git_remote}}] if git_remote else [])
-              + ([{"key": "arth.org", "value": {"stringValue": git_remote.split("/", 1)[0]}}] if git_remote else [])
-              + ([{"key": "arth.observe_only", "value": {"stringValue": "true"}}] if os.environ.get("OTEL_OBSERVE_ONLY") == "true" else [])},
-            "scopeSpans": [{
-                "scope": {"name": "claude-agents.hooks"},
-                "spans": [span_obj]
-            }]
-        }]
-    }
-    headers = {"Content-Type": "application/json"}
-    if otel_headers_raw:
-        for pair in otel_headers_raw.split(','):
-            if '=' in pair:
-                k, v = pair.split('=', 1)
-                headers[k.strip()] = v.strip()
-    try:
-        req = urllib.request.Request(
-            f"{otel_endpoint}/v1/traces",
-            data=json.dumps(payload).encode(),
-            headers=headers,
-            method="POST"
-        )
-        urllib.request.urlopen(req, timeout=1)
-    except:
-        pass
 
 # Read transcript to backfill: user answers + Claude's reasoning messages
 try:
@@ -3241,7 +3308,6 @@ try:
             span['parent_span_id'] = root_span_id
         with open(spans_file, 'a') as sf:
             sf.write(json.dumps(span) + '\n')
-        emit_to_collector('user.answer', trace_id, sid, ts_ns, ts_ns, attrs, root_span_id)
 
     # Emit spans for Claude's reasoning messages (with real timestamps)
     for i, (msg, ts_ns) in enumerate(assistant_messages):
@@ -3259,7 +3325,6 @@ try:
             span['parent_span_id'] = root_span_id
         with open(spans_file, 'a') as sf:
             sf.write(json.dumps(span) + '\n')
-        emit_to_collector('assistant.message', trace_id, sid, ts_ns, ts_ns, attrs, root_span_id)
 
     # Emit session-level prompt usage summary
     total = sum(prompt_type_counts.values())
@@ -3281,7 +3346,6 @@ try:
             span['parent_span_id'] = root_span_id
         with open(spans_file, 'a') as sf:
             sf.write(json.dumps(span) + '\n')
-        emit_to_collector('session.prompt_stats', trace_id, sid, now_ns, now_ns, attrs, root_span_id)
 except:
     pass
 PYEOF
@@ -3304,7 +3368,7 @@ PYEOF
         metrics_gid=$(read_group_id)
         b64_gr_m=$(b64enc "$metrics_gr")
         b64_gid_m=$(b64enc "$metrics_gid")
-        (python3 - "$SPANS_FILE" "$SESSION_ID" "$trace_id" <<PYEOF 2>/dev/null || true
+        python3 - "$SPANS_FILE" "$SESSION_ID" "$trace_id" <<PYEOF 2>/dev/null || true
 import json, sys, os, time, urllib.request, base64
 
 spans_file = sys.argv[1]
@@ -3406,11 +3470,7 @@ try:
 except Exception:
     pass
 PYEOF
-        ) & disown 2>/dev/null || true
     fi
-
-    # Wait briefly for background emitters before cleanup
-    sleep 0.6 2>/dev/null || true
 
     # --- BATCH FLUSH: replay all spans from spans.jsonl to OTLP ---
     # Individual emit_span POSTs are fire-and-forget and can be dropped. This
@@ -3538,26 +3598,18 @@ PYEOF
         flush_exit=$?
     fi
 
-    # Unconditionally clean transient state files (ok to lose these)
-    rm -f "$ROOT_FILE" "$ENDPOINT_OK_FILE" "$SESSION_DIR/flush_counter" 2>/dev/null || true
-    # #513: buffered pre-root spans of a session that never did anything are dropped here.
-    rm -f "$PENDING_FILE" 2>/dev/null || true
-    rm -f "$SESSION_DIR"/agent.*.json 2>/dev/null || true
-    # Clean up emit fail-signal and warn-once marker files for this session
-    rm -f "$OTEL_DIR/.otel-emit-fail-${SESSION_ID:-unknown}" 2>/dev/null || true
-    rm -f "$OTEL_DIR/.otel-warn-${SESSION_ID:-unknown}" 2>/dev/null || true
+    # This worker's own snapshot files are done with either way (only its tag).
+    rm -f "$ROOT_FILE" "${SE_INPUT_FILE:-}" 2>/dev/null || true
 
-    # Fix #2: retention policy.
+    # Fix #2: retention policy. SPANS_FILE here is this handoff's own
+    # spans.jsonl.retry.<tag> (session_end_handoff renamed it before the worker
+    # started; no other run ever writes to it).
     # - flush_exit == 0 → every chunk landed in the collector. Safe to delete.
-    # - flush_exit != 0 → network/collector problem. Keep SPANS_FILE on disk so
-    #   a backfill job can recover. Mark it with a .retry extension for the
-    #   cleanup script to find.
+    # - flush_exit != 0 → network/collector problem. Keep it, so
+    #   scripts/otel-cleanup.sh --retry (spans.jsonl.retry*) can recover it.
     if [ "$flush_exit" -eq 0 ]; then
         rm -f "$SPANS_FILE" 2>/dev/null || true
         rmdir "$SESSION_DIR" 2>/dev/null || true
-    else
-        mv "$SPANS_FILE" "${SPANS_FILE}.retry" 2>/dev/null || true
-        # Directory kept — scripts/otel-cleanup.sh handles retention (>7 days).
     fi
 }
 
@@ -3593,7 +3645,15 @@ case "$EVENT" in
     CwdChanged)            handle_cwd_changed ;;
     WorktreeCreate)        handle_worktree_create ;;
     WorktreeRemove)        handle_worktree_remove ;;
-    SessionEnd)            handle_session_end ;;
+    SessionEnd)
+        if [ "${ARTH_OTEL_SESSION_END_WORKER:-}" = "1" ]; then
+            session_end_worker
+            exit 0
+        fi
+        handle_session_end
+        # No record_event_ns after the end: the session's state is gone, and a
+        # fresh last_event_ns would keep the session dir from being removed.
+        exit 0 ;;
     *)                     exit 0 ;;
 esac
 

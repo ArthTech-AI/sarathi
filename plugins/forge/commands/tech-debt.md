@@ -31,6 +31,32 @@ hooks (/calibrate, /autopilot, /pr, /implement, /onboard), and OTEL Stop-span
 enrichment for trend tracking. Related prior art:
 [`fastruby/tech-debt-skill`](https://github.com/fastruby/tech-debt-skill).
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (KB write-backs, the findings baseline)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Argument Parsing
 
 - `scope`: Optional. Target for the audit.
@@ -516,7 +542,7 @@ Dimensions: DRY, dead code, smells, coupling, deprecated
 
 Write these files using the Write tool directly (not via agents).
 
-Also append to `.claude/knowledge/agents/tech-debt.md`:
+Also append to `.claude/knowledge/agents/tech-debt.md` (via the state helper):
 ```
 ### {date}
 Scope: {scope} | Critical: {N} | Important: {N} | Suggestions: {N}
@@ -584,7 +610,7 @@ After the report is presented, print this block **verbatim**:
 💡 Context tip — /tech-debt scans large amounts of code and accumulates
    audit findings from 3 parallel agents. Heavy after a full codebase run.
 
-   Findings baseline saved to .claude/knowledge/shared/tech-debt-baseline.md
+   Findings baseline saved to .claude/knowledge/shared/tech-debt-baseline.md (via the state helper)
    Future /pr and /implement runs will reference this baseline automatically.
 
    Planning to address findings now?

@@ -24,6 +24,32 @@ Routines run on Anthropic infrastructure — no server required, no polling, no 
 - Slack — messages, channels (read)
 - Google Drive — documents, sheets
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (the routine draft and the prompt temp file)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Argument Parsing
 
 | Input | Action |
@@ -34,7 +60,7 @@ Routines run on Anthropic infrastructure — no server required, no polling, no 
 
 ## State
 
-Progress is saved in `.claude/.routine-draft.json` so you can resume across sessions.
+Progress is saved in `.claude/.routine-draft.json` so you can resume across sessions. Write it after every step with `python3 -I "$LIB" file "$ROOT/.claude/.routine-draft.json"` (see "Writing state under `.claude/`")
 
 **State schema:**
 ```json
@@ -54,7 +80,7 @@ Progress is saved in `.claude/.routine-draft.json` so you can resume across sess
 Read state at start. If `step > 1`, ask the user with AskUserQuestion:
 "Found an in-progress routine draft (step {N}/6). Resume from where you left off, or start fresh?"
 - "Resume" → continue from saved step
-- "Start fresh" → delete `.claude/.routine-draft.json`, start from Step 1
+- "Start fresh" → delete `.claude/.routine-draft.json` (`python3 -I "$LIB" remove "$ROOT/.claude/.routine-draft.json"`), start from Step 1
 
 ---
 
@@ -421,9 +447,11 @@ claude routines create \
 
 Write the prompt to `.claude/.routine-prompt.tmp` first:
 ```bash
-cat > .claude/.routine-prompt.tmp << 'PROMPT_EOF'
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/.routine-prompt.tmp" <<'__ARTH_STATE_EOF__'
 {prompt}
-PROMPT_EOF
+__ARTH_STATE_EOF__
 ```
 
 Adjust CLI flags to match the actual `claude routines create` interface if it differs from the above.
@@ -464,7 +492,7 @@ Note: If /schedule-routine --list returns a 500 error, this is a known API bug (
 that does not affect routine execution. Your routine is running — just management is impacted.
 ```
 
-Clean up: delete `.claude/.routine-draft.json` and `.claude/.routine-prompt.tmp`.
+Clean up: delete `.claude/.routine-draft.json` and `.claude/.routine-prompt.tmp` with `python3 -I "$LIB" remove "$ROOT/<path>"` for each.
 
 ---
 

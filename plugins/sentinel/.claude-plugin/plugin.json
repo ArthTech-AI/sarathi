@@ -1,7 +1,7 @@
 {
   "name": "sentinel",
   "description": "Operations and reliability: SRE, incidents, deploy monitoring",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": {
     "name": "Arth AI"
   }

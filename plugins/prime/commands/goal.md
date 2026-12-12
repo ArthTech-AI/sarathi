@@ -13,6 +13,32 @@ Different from `/autopilot` (which ranks a backlog and works items P0–P5 with 
 classification). `/goal` is single-objective, speed-optimized — you tell it the destination,
 it figures out the steps, captures evidence, and stops at PR creation for your approval.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (the `.goals/` state, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## When to use which
 
 | Need | Use |
@@ -496,7 +522,7 @@ Look at the user's argument:
 |----------|--------|
 | `pause` | Set `status: "paused"`, write state, report briefly. STOP. |
 | `resume` | Read `current.json`, set `status: "active"`, jump to Phase 4 (NEXT ACTION). |
-| `clear` | Move `current.json` → `archive/{id}-{slug}.json`, report briefly. STOP. |
+| `clear` | Move `current.json` → `archive/{id}-{slug}.json` (`python3 -I "$LIB" rename …`), report briefly. STOP. |
 | `status` | Print compact status block. STOP. |
 | (empty + active goal) | Treat as `status`. |
 | (empty + no goal) | Print: "No active goal. Use `/goal <objective>` to start." STOP. |
@@ -918,7 +944,7 @@ non-obvious (a new pattern, a footgun, a stale KB entry), write it to the
 appropriate `.claude/knowledge/shared/*.md` file *now*. Don't wait for Phase 7
 — future agents inherit the lesson immediately.
 
-**Write `current.json`.** Update `updated_at`.
+**Write `current.json`.** Update `updated_at`. Every `.claude/.goals/` write goes through the state helper (`python3 -I "$LIB" file …`).
 
 **Print a one-line update:**
 ```
@@ -983,9 +1009,9 @@ Wait for the user. Auto-continue is OFF for `awaiting_pr` status — the human g
 When the user confirms PR was created (or explicitly closes the goal):
 
 1. Set `status: "done"`. Append final summary to state.
-2. Move `current.json` → `archive/{id}-{slug}.json`.
+2. Move `current.json` → `archive/{id}-{slug}.json`. (`python3 -I "$LIB" rename …`)
 
-3. **Always append to `.claude/knowledge/shared/goals-history.md`** (create
+3. **Always append to `.claude/knowledge/shared/goals-history.md`** (via the state helper) (create
    the file if missing). This is non-optional — institutional memory is the
    point. Format:
 

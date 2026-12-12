@@ -41,6 +41,27 @@ use `completed` only when every approved host artifact was created and verified.
 
 ---
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies the Write/Edit tools for any `.claude/` path (sensitive-file rule).
+Write custom agents and skills through the toolkit helper:
+
+```bash
+cd "${CLAUDE_PROJECT_DIR:-$(pwd -P)}" || exit 1
+ROOT="$PWD"
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/agents/<name>.md" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+```
+
+Use a QUOTED heredoc whose delimiter is unique (`__ARTH_STATE_EOF__`; a content line
+equal to it would end the heredoc and run the rest as shell).
+The helper writes only toolkit state paths (`.claude/agents/**`, `.claude/skills/**`,
+plus the knowledge/specs/plans paths) and refuses `settings*.json`, `.claude/hooks/`
+and `.git/` — those stay interactive. `.mcp.json` and `CLAUDE.md` at the project root
+are not `.claude/` paths and may be written directly.
+
 ## Installation Steps
 
 ### Cross-host Arth category setup
@@ -61,11 +82,14 @@ that has no Codex equivalent under `needs_attention`.
 
 ### 4.1: Install MCP Servers
 
-For each approved MCP server, add to `.claude/settings.json`:
+Claude Code reads project-scoped MCP servers from `{project_root}/.mcp.json`, not from
+`.claude/settings.json`. For each approved MCP server, add it to `.mcp.json`:
 
-1. Read existing `.claude/settings.json` (create if missing)
-2. Parse as JSON
-3. Add to `mcpServers` key (create if missing)
+1. Read existing `.mcp.json` (create if missing)
+2. Parse as JSON. If an existing `.mcp.json` does not parse, do NOT rewrite it: leave it
+   untouched and report it under `needs_attention` ("`.mcp.json` is not valid JSON;
+   MCP servers were not added").
+3. Add to its `mcpServers` key (create if missing)
 4. **CRITICAL — Credential Safety**: NEVER inline credential values (passwords, tokens, connection strings) directly in the `args` array. Instead, use environment variable references:
    - Use the `env` key in the MCP server config to pass secrets: `"env": { "DATABASE_URL": "${DATABASE_URL}" }`
    - For servers that take a connection string as a positional arg, use shell expansion: `"args": ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"]`
@@ -74,7 +98,13 @@ For each approved MCP server, add to `.claude/settings.json`:
 6. Write back JSON (preserve existing settings)
 
 **CRITICAL**: Never overwrite existing MCP server configs. Only ADD new ones.
-**CRITICAL**: Never write actual secret values into `.claude/settings.json`. Always use `${ENV_VAR}` references.
+**CRITICAL**: Never write actual secret values into `.mcp.json` (it is usually committed). Always use `${ENV_VAR}` references.
+**Never** write `enabledMcpjsonServers`, `disabledMcpjsonServers` or `enableAllProjectMcpServers`:
+approving a project server is the user's decision. Claude Code asks on the next start (or
+in `/mcp`) and records the answer in `.claude/settings.local.json`; a rejected server is
+listed in `disabledMcpjsonServers` and stays off until `claude mcp reset-project-choices`.
+Add every server you wrote to `needs_attention` with: "approve `<name>` when Claude Code
+asks (or in `/mcp`); it stays disabled until approved".
 
 **MCP Server Installation Database:**
 
@@ -106,21 +136,58 @@ Check if toolkit is already installed:
 test -f "$PROJECT_ROOT/.claude/.claude-agents.conf"
 ```
 
-Merge the approved categories with `.claude/.claude-agents.conf` categories, then run
-the packaged both-host setup once:
+Merge the approved categories with `.claude/.claude-agents.conf` categories (valid
+names: `core strategy development quality operations hooks guardrails router railway
+superpowers research consulting observability memory`; report any other name under
+`needs_attention` as "unknown category" and leave it out), then run the both-host
+setup once through `toolkit-cli.sh`, which finds the toolkit CLI for this install:
+
+Run the resolver and the call in ONE Bash command (shell variables do not survive
+between separate tool calls). Only the plugin root and `$HOME/.claude-agents` are
+searched: a copy inside the project is never executed, because a cloned repo controls
+those files (symlinks included).
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/bin/cli.js" setup --both \
-  --claude-categories "{merged,approved,categories}" "{project_root}"
+TCLI=""
+if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
+  for c in "$CLAUDE_PLUGIN_ROOT/commands/toolkit-cli.sh" \
+      "$CLAUDE_PLUGIN_ROOT/skills/calibrate/toolkit-cli.sh"; do
+    [ -f "$c" ] && { TCLI="$c"; break; }; done
+fi
+[ -z "$TCLI" ] && [ -f "$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh" ] \
+  && TCLI="$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh"
+if [ -n "$TCLI" ]; then
+  bash "$TCLI" setup --both --claude-categories "{merged,approved,categories}" "{project_root}"; rc=$?
+else
+  echo "NO_CLI: toolkit-cli.sh not found in the plugin or ~/.claude-agents"; rc=3
+fi
+echo "rc=$rc"
 ```
+
+- `rc=0` / non-zero from the CLI: inspect its per-host result as described above.
+- `rc=20` and output `PLUGIN <name> <root>`: this is a **marketplace plugin install**.
+  The plugin ships no `bin/cli.js` or `install.sh`, so nothing is installed per
+  category. Do NOT install categories from any other checkout (that would duplicate
+  the plugin's skills in the project). What to report depends on the plugin:
+  - `<name>` is `prime` (the only bundle that ships every category): report
+    `categories_installed: []` with the note "Claude: provided by the prime plugin"
+    (not a failure, not a skip).
+  - any other plugin (e.g. `spark` ships only calibrate, scan, setup and onboarding):
+    report `categories_installed: []` and add one `needs_attention` item PER approved
+    category: "`<category>` was not installed: the `<name>` plugin does not include
+    it. Install the `prime` plugin, or run `arthai setup --both` from the npm package
+    or a toolkit checkout". Never call this "provided".
+  - Either way, add ONE `needs_attention` item: "Codex counterparts were not
+    installed: the marketplace plugin has no Codex installer; use `arthai setup
+    --both` from the npm package or a toolkit checkout if you use Codex".
+- `rc=3` (no CLI found) or `rc=4` (no node): report it under `needs_attention` with
+  the printed reason; do not fall back to installing only Claude categories.
 
 Add `--include-preview` only when the user explicitly approved preview adapters.
 Add `--codex-hooks` only when the user explicitly approved registering Codex lifecycle
 hooks. This configures the hooks but never trusts or activates them; tell the user to
 review the exact definitions through Codex `/hooks`. Treat `review-required` as
-configured but not active. If this Claude runtime
-does not expose `CLAUDE_PLUGIN_ROOT`, resolve the installed Arth toolkit root and use
-its `bin/cli.js`; do not fall back to installing only Claude categories.
+configured but not active.
 
 ### 4.3: Create Custom Agents
 
@@ -230,9 +297,26 @@ free of Claude tool/model declarations; write skills so both hosts can follow th
 steps while using their own available tools. Then run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/bin/cli.js" project-artifacts create \
-  "{project_root}" "{draft_json_path}"
+TCLI=""
+if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
+  for c in "$CLAUDE_PLUGIN_ROOT/commands/toolkit-cli.sh" \
+      "$CLAUDE_PLUGIN_ROOT/skills/calibrate/toolkit-cli.sh"; do
+    [ -f "$c" ] && { TCLI="$c"; break; }; done
+fi
+[ -z "$TCLI" ] && [ -f "$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh" ] \
+  && TCLI="$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh"
+if [ -n "$TCLI" ]; then
+  bash "$TCLI" project-artifacts create "{project_root}" "{draft_json_path}"; rc=$?
+else
+  echo "NO_CLI: toolkit-cli.sh not found in the plugin or ~/.claude-agents"; rc=3
+fi
+echo "rc=$rc"
 ```
+
+On `rc=20` (marketplace plugin, no CLI): write the Claude files yourself as in 4.3 and
+4.4 (regular files, never overwrite an existing one), report them in
+`custom_agents_created` / `custom_skills_created`, leave the `codex_*` lists empty, and
+add one `needs_attention` item naming the Codex counterparts that were not created.
 
 The helper creates Claude `.md` and Codex `.toml` agents, plus matching
 `.claude/skills/{name}/SKILL.md` and `.agents/skills/{name}/SKILL.md` files. Codex

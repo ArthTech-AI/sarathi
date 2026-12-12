@@ -9,6 +9,32 @@ trigger: "deploy|health check|infra|service status|logs|uptime|railway|vercel|fl
 
 Wraps the SRE agent for infrastructure operations. Reads project context from CLAUDE.md to route to the right tools.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (watcher scripts, the `.active` registry, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Project Context Discovery (Deep)
 
 Discovery is scoped per command — platform-touching commands get the full landscape,
@@ -165,7 +191,7 @@ Data sources to connect:
 ### Step 4: Write discoveries to knowledge base
 
 After discovery, update these files (if `.claude/knowledge/` exists):
-- Append to `knowledge/agents/sre.md`: platform detected, services found, health endpoints
+- Append to `knowledge/agents/sre.md`: platform detected (via the state helper), services found, health endpoints
 - If first time: create the file with initial platform context
 
 ## Argument Parsing
@@ -368,7 +394,7 @@ agent only on a health status change; zero tokens while healthy.
    ```
    If one is already registered for this service, print it and exit.
 
-4. **Write the poll script** to `.claude/monitors/deploy-<service>.sh` (the same verified
+4. **Write the poll script** to `.claude/monitors/deploy-<service>.sh` with `python3 -I "$LIB" file …` (not the Write tool) (the same verified
    pattern `/monitor deploy` uses):
    ```bash
    #!/usr/bin/env bash
@@ -389,7 +415,7 @@ agent only on a health status change; zero tokens while healthy.
 
 5. **Register the script with the Monitor tool** (skills can't invoke Monitor directly —
    ask Claude to run the script as a background watcher that wakes on `DEPLOY_EVENT:` lines).
-   Record `deploy-<service> <PID> <timestamp>` in `.claude/monitors/.active` so
+   Record `deploy-<service> <PID> <timestamp>` in `.claude/monitors/.active` with `python3 -I "$LIB" append …` so
    `/monitor stop` can list and stop it.
 
 6. **When the agent wakes on a DEPLOY_EVENT**: run `/sre health` for the affected
@@ -471,7 +497,7 @@ read only matches (Tier 2). Skip gracefully if missing. Only write back when som
   **Prevention**: {how to avoid next time}
   ```
   + `kg-write.sh domain "sre: {platform} — {root_cause_pattern}" "sre"`
-- If infra decision made → append to `knowledge/shared/decisions.md`
+- If infra decision made → append to `knowledge/shared/decisions.md` (via the state helper)
   + `kg-write.sh decision "infra: {decision summary}" "sre"`
 
 ```bash

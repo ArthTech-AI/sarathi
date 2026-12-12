@@ -14,6 +14,32 @@ run once, results are reported back, then the temp files are cleaned up. You do 
 persist tests — if a generated test catches a real bug, the QA orchestrator recommends
 adding a permanent baseline test.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this agent goes through the toolkit helper (agent (bug-pattern appends)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Inputs Received from QA Orchestrator
 
 The QA skill passes the following context when spawning you:
@@ -207,6 +233,6 @@ Only write back when something NEW is discovered.
 - `.claude/knowledge/agents/qa-e2e.md` — past E2E findings, flaky test patterns, selector conventions
 
 ### Write back (after test run):
-- If a generated test caught a real bug → append pattern to `.claude/knowledge/qa-knowledge/bug-patterns.md`
+- If a generated test caught a real bug → append pattern to `.claude/knowledge/qa-knowledge/bug-patterns.md` (via the state helper)
 - If selectors were unreliable → note conventions to avoid in `.claude/knowledge/agents/qa-e2e.md`
 - If route-to-component mapping was wrong → correct it in `.claude/knowledge/agents/qa-e2e-gen.md`

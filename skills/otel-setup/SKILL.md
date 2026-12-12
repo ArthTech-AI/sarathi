@@ -256,13 +256,46 @@ the no-toolkit CLI path (`arth otel-setup`) produces. The Step 1 check above onl
 the *project* `settings.local.json`; this one looks at the **global** env + the running
 stack, so a CLI-provisioned install isn't mistaken for "not configured."
 
+A healthy answer on :4319 does not prove the stack is **this** install's: a second
+install on the same machine (another HOME, or a stack started from an `arth` checkout)
+answers there too. Ownership is decided by Docker's compose labels on the `arthai-*`
+containers (`compose-loopback.py owner`), never by the port alone.
+
 ```bash
 GLOBAL="$HOME/.claude/settings.json"
 stack_ready=true
+FOREIGN_STACK=""
+CL=""
+if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
+  for c in "$CLAUDE_PLUGIN_ROOT/commands/compose-loopback.py" \
+      "$CLAUDE_PLUGIN_ROOT/skills/otel-setup/compose-loopback.py"; do
+    [ -f "$c" ] && { CL="$c"; break; }; done
+fi
+if [ -z "$CL" ] && [ -f "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py" ]; then
+  CL="$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"
+fi
+# Who owns the arthai-* containers? 20 = this install, 21 = another install, 0 = none.
+own_rc=4; OWNER_OUT=""
+[ -n "$CL" ] && { OWNER_OUT="$(python3 "$CL" owner "$HOME/.arthai")"; own_rc=$?; }
+case "$own_rc" in
+  20) ;;                                                   # ours: check health below
+  21) stack_ready=false; FOREIGN_STACK="$OWNER_OUT" ;;     # another install's stack
+  *)  stack_ready=false
+      # No Arth container of ours, yet something healthy on :4319: not ours either.
+      if curl -fsS http://127.0.0.1:4319/api/health 2>/dev/null | grep -q '"ok":true'; then
+        if [ "$own_rc" = "4" ]; then
+          # Docker can't be asked: this may well be the user's own engine.
+          reason="${OWNER_OUT#UNKNOWN }"; reason="${reason:-compose-loopback.py not found}"
+          FOREIGN_STACK="an Arth engine on :4319; can't verify who owns it ($reason)"
+        else
+          FOREIGN_STACK="an Arth engine on :4319 not started from $HOME/.arthai"
+        fi
+      fi ;;
+esac
 # Compose present?
 [ -f "$HOME/.arthai/docker-compose.yml" ] || stack_ready=false
-# Engine healthy on :4319?
-curl -fsS http://localhost:4319/api/health 2>/dev/null | grep -q '"ok":true' || stack_ready=false
+# Engine healthy on :4319? (only meaningful once the containers are known to be ours)
+curl -fsS http://127.0.0.1:4319/api/health 2>/dev/null | grep -q '"ok":true' || stack_ready=false
 # All 6 native keys already in GLOBAL settings.json?
 if [ -f "$GLOBAL" ]; then
   for key in "${REQUIRED_KEYS[@]}"; do
@@ -292,7 +325,24 @@ fi
   endpoint (`http://localhost:4319`). Then run Step 6 (Verify). Nothing else changes.
 - If **no** → you're done; native telemetry already flows for every folder. Exit cleanly.
 
-**If `stack_ready=false`**, continue to Step 2 as normal (full interactive setup).
+**If `FOREIGN_STACK` is set**, another install on this machine already has the Arth
+stack (running or stopped). Do NOT start a second stack: it would either fail on the
+ports or (same container names) recreate that install's containers from this install's
+file and take it over; the start gate refuses that case anyway (rc 6). Do NOT point this
+install's telemetry at it either: this install did not start that stack and cannot vouch
+for how it is exposed (there is no attach option — owner decision on #782, in line with
+the 2026-11-29 no-LAN-opt-in rule). Tell the user, then exit cleanly:
+
+> Another install's Arth Intelligence stack already exists on this machine:
+> `$FOREIGN_STACK`
+>
+> Setup stops here and changes nothing. If that engine is another install's stack,
+> stop it first (from that install: `docker compose down` in its stack directory);
+> if it is your own, stop it. Then run `/otel-setup` again to give this install its
+> own stack.
+
+**If `stack_ready=false` and `FOREIGN_STACK` is empty**, continue to Step 2 as normal
+(full interactive setup).
 
 ## Step 2: Ask the user what setup they want
 
@@ -384,6 +434,9 @@ elif ! NEW="$(mktemp "$DC.new-XXXXXX")"; then   # created fresh: never follows a
   echo "BLOCKED: can't create a temp file next to $DC"; false
 else
 cat > "$NEW" << 'COMPOSE'
+# Compose project "arthai" is what the ~/.arthai directory always implied: existing
+# stacks, containers and the arthai_arthai_data volume keep their names.
+name: arthai
 services:
   db:
     image: postgres:15-alpine

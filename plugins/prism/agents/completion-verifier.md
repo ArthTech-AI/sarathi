@@ -397,7 +397,7 @@ For each SMALL missing ID (SC-N or EC-N only):
 1. Read PLAN_PATH.
 2. Locate the "Risks", "Acceptance Criteria", or "Notes" section. If none exist, append a new "## Notes" section at the end.
 3. Add the line: `Note: {gap_id} from spec not explicitly referenced — verify this was addressed.`
-4. Write the updated plan file.
+4. Write the updated plan file through the toolkit state helper (the Write/Edit tools are denied for `.claude/` in unattended `claude -p` runs, #778): `printf '%s' "$NEW_PLAN" | python3 -I "$LIB" file "$ROOT/$PLAN_PATH"`, with `ROOT`/`LIB` set as in Step 5.
 5. Re-run Grep for that ID in the updated file.
 6. If now found: mark that gap as `auto_fixed: true` and reclassify as PASS (for that item).
 7. If still not found: reclassify the gap as LARGE (auto-fix attempt failed).
@@ -492,11 +492,12 @@ Run via Bash (for each gap):
 
 ```bash
 ENTRY='{"skill":"{skill_name}","feature":"{feature_name}","timestamp":"{ISO8601}","gap_type":"{gap_type}","severity":"{SMALL|LARGE}","auto_fixed":{true|false},"description":"{description}","trace":{"source_id":"{id_or_null}","expected_in":"{expected_path}","found":false}}'
-mkdir -p .claude/knowledge/shared
-echo "$ENTRY" >> .claude/knowledge/shared/completion-failures.jsonl
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+printf '%s\n' "$ENTRY" | python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/completion-failures.jsonl"
 ```
 
-Substitute all `{placeholder}` values with actual runtime values before running. The `>>` operator creates the file if it does not exist.
+Substitute all `{placeholder}` values with actual runtime values before running. `append` creates the file (and its directory) if it does not exist. Never write there with `>>`, `mkdir` or the Write tool: `claude -p` denies direct writes under `.claude/` (#778); the toolkit helper is the one path that works in unattended runs.
 
 Get the current ISO8601 timestamp with:
 ```bash

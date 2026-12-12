@@ -133,14 +133,19 @@ for i in range(0, len(otlp), 200):
 sys.exit(1 if any_failed else 0)
 PYEOF
         then
-            printf "    ${GREEN}✓${NC} flushed, deleting session dir\n"
-            rm -rf "$session_dir" 2>/dev/null || true
+            # Delete only the file just flushed: the same session dir can hold
+            # other runs' retry files or a live SessionEnd worker's (#782).
+            printf "    ${GREEN}✓${NC} flushed, deleting %s\n" "$(basename "$retry_file")"
+            rm -f "$retry_file" 2>/dev/null || true
+            rmdir "$session_dir" 2>/dev/null || true
             retry_ok=$((retry_ok + 1))
         else
             printf "    ${YELLOW}!${NC} still failing — leaving on disk\n"
             retry_fail=$((retry_fail + 1))
         fi
-    done < <(find "$OTEL_DIR" -type f -name 'spans.jsonl.retry' -print0 2>/dev/null)
+    # SessionEnd hands off spans.jsonl.retry.<tag> per run (#782); the bare
+    # spans.jsonl.retry is the pre-#782 name.
+    done < <(find "$OTEL_DIR" -type f -name 'spans.jsonl.retry*' -print0 2>/dev/null)
 
     if [ $retry_count -eq 0 ]; then
         printf "  ${GREEN}✓${NC} no .retry files found\n"

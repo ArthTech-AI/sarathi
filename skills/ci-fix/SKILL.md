@@ -34,6 +34,32 @@ Automatically diagnose and fix CI failures, staging deploy failures, and product
 **See also:** `## Reference: CI Improvement Recommendations` (post-fix hygiene) · `## Reference: Knowledge Base Integration` · `## Reference: Monitor Integration — Auto-Remediation Loop`
 
 <a id="project-context-discovery-deep"></a>
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (monitor definitions, incident records, KB appends)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Required Context — Read Before Mode Detection
 
 Before attempting any fix, understand the FULL CI/CD landscape.
@@ -370,7 +396,7 @@ mcp__discord-mcp__send-message(
 
 ### 2. Write QA incident
 
-Create `.claude/qa-knowledge/incidents/{date}-autofix-exhausted-{slug}.md` with root cause, how QA missed it, and regression test recommendation.
+Create `.claude/qa-knowledge/incidents/{date}-autofix-exhausted-{slug}.md` (via the state helper) with root cause, how QA missed it, and regression test recommendation.
 
 ### 3. Report to user
 
@@ -446,7 +472,7 @@ read only matches (Tier 2). Skip gracefully if missing. Only write back when som
 - **Match** current failure against known patterns before investigating
 
 ### Write back (dual write — KB file + KG node, after every fix):
-- Append to `knowledge/skills/ci-fix.md`:
+- Append to `knowledge/skills/ci-fix.md` (via the state helper):
   ```
   ### {date} — {failure type}
   **CI Platform**: {platform}
@@ -460,7 +486,7 @@ read only matches (Tier 2). Skip gracefully if missing. Only write back when som
   + `kg-write.sh domain "CI fix: {category} — {root_cause}" "ci-fix"`
 - NEW patterns (not in KB) → `qa-knowledge/bug-patterns.md` under CI section
   + `kg-write.sh domain "CI pattern: {pattern}" "ci-fix"`
-- Exhaustion (3 attempts) → create `qa-knowledge/incidents/{date}-ci-exhaust-{slug}.md`
+- Exhaustion (3 attempts) → create `qa-knowledge/incidents/{date}-ci-exhaust-{slug}.md` (via the state helper)
   + `kg-write.sh domain "CI exhaustion: {slug} — {root_cause}" "ci-fix"`
 
 ```bash
@@ -514,7 +540,7 @@ that **automatically detects CI failures and loops through the full fix → resu
 
 ### Setup: Register the CI failure Monitor
 
-Create `.claude/monitors/github-ci.json`:
+Create `.claude/monitors/github-ci.json` (via the state helper):
 ```json
 {
   "name": "github-ci-failure-watcher",
@@ -554,7 +580,7 @@ The 3-attempt limit applies within a single `/ci-fix` session. Without a state f
 each Monitor-triggered invocation starts fresh — a persistently broken branch could
 spawn unbounded agents if CI keeps failing after each fix push.
 
-To prevent this, `/ci-fix` persists attempt state to `.claude/monitors/.ci-fix-state.json`:
+To prevent this, `/ci-fix` persists attempt state to `.claude/monitors/.ci-fix-state.json` (read it, update it, write it back through the state helper):
 
 ```json
 {

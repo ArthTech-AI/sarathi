@@ -61,12 +61,49 @@ Exiting.
 
 **If `--sync` is provided**, skip to [Spec Sync Mode](#spec-sync-mode) instead of the normal PRD flow.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename under
+`.claude/` in this skill goes through the toolkit helper; it works interactively too.
+Start each Bash block that touches `.claude/` with the two prelude lines:
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/specs/x.md" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/decisions.md" < "$TMP"   # append stdin
+python3 -I "$LIB" remove "$ROOT/.claude/verification-pending"                  # rm -f
+python3 -I "$LIB" rename "$ROOT/.claude/specs/a.tmp" "$ROOT/.claude/specs/a"   # mv
+python3 -I "$LIB" ensure-dir "$ROOT/.claude/specs"                             # mkdir -p
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (quoting stops `$()` and backticks; a content line equal to the delimiter would end
+  the heredoc and run the rest as shell — never let content contain it). To edit a
+  file, read it, transform it in a pipe, and write it back:
+  `sed 's/a/b/' "$F" | python3 -I "$LIB" file "$ROOT/$F"` (the helper reads all of
+  stdin before it replaces the file).
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls.
+- Reading (`cat`, `grep`, `test -f`) needs no helper.
+
 At the start of skill execution (after argument parsing), write a breadcrumb:
 ```bash
-echo "planning" > .claude/verification-pending
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+printf 'planning\n' | python3 -I "$LIB" file "$ROOT/.claude/verification-pending"
 ```
 
 ## Execution Steps
+
+**Every step runs, at any feature size (non-negotiable).** Spawn the agents this skill
+names (explore, PM, Architect, design-studio-think, design-spec-writer) and write the design
+spec unless `--no-design` was passed. A small or UI-less feature makes these steps cheap; it
+never makes them optional, and writing the PRD yourself instead of spawning is a defect
+(e2e 2026-12-12). If a step truly cannot run, name it and the reason in the summary.
 
 **Calibration hint (non-blocking).** Before the first step, run this
 deterministic file check. It only prints a hint: it never stops the skill,
@@ -221,7 +258,7 @@ By this point `FEATURE_BRIEF` is already resolved — either from Step 0's Q2 or
    Feature brief (from plan): {FEATURE_BRIEF}
    ```
 
-6. Wait for PM output. If PM adds new items: write the updated spec to `.claude/specs/{feature-name}.md`. Re-extract IDs. Compute `NEW_IDS = updated_ids - EXISTING_IDS`.
+6. Wait for PM output. If PM adds new items: write the updated spec to `.claude/specs/{feature-name}.md` through the helper (`python3 -I "$LIB" file …`, see "Writing state under `.claude/`"), not the Write/Edit tools. Re-extract IDs. Compute `NEW_IDS = updated_ids - EXISTING_IDS`.
 
 7. If NEW_IDS is empty:
    ```
@@ -404,7 +441,9 @@ When spawning any agent, if the Task call returns a model-sunset/deprecation err
 
 **Create the specs directory:**
 ```bash
-mkdir -p .claude/specs
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" ensure-dir "$ROOT/.claude/specs"
 ```
 
 PRD generation runs in **two phases**. When `--no-design` is passed AND `--gtm` is NOT passed, Phase A is skipped and the PM + Architect run in parallel directly (Phase B).
@@ -720,7 +759,7 @@ Target output file path: .claude/specs/{feature-name}-design.html.tmp
 prd_hash (copy verbatim into your frontmatter): {PRD_HASH}
 
 ## Output Contract
-Write to the .tmp path provided. Use the structured 6-section format from your agent definition. Set spec_hash: PENDING — the calling skill will patch it.
+Write to the .tmp path provided, through the state-write helper in ONE Bash call (your agent definition shows the command; the Write tool is denied for .claude/ in unattended runs). Use the structured 6-section format from your agent definition. Set spec_hash: PENDING — the calling skill will patch it.
 "
 ```
 
@@ -731,6 +770,8 @@ The `.tmp` suffix is REQUIRED so the drift hook does NOT fire on the intermediat
 After the agent returns, verify the temp file exists and contains all 6 required H2 headers. If ANY header is missing, retry once:
 
 ```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
 DESIGN_TMP=".claude/specs/{feature-name}-design.html.tmp"
 REQUIRED_SECTIONS=(
     'id="story-cross-reference"'
@@ -761,7 +802,7 @@ fi
 # Do NOT drop sections. Do NOT rename IDs. Downstream consumers (test 33, future agents,
 # --check) rely on the 6-section contract holding even on the fallback path (ATTACK-3 mitigation).
 if ! verify_sections; then
-    cat > "$DESIGN_TMP" <<MINIMAL_EOF
+    python3 -I "$LIB" file "$ROOT/$DESIGN_TMP" <<MINIMAL_EOF
 ---
 kind: design-spec
 feature: $FEATURE_NAME
@@ -829,7 +870,7 @@ fi
 Set the trap BEFORE the PRD write:
 
 ```bash
-trap 'rm -f "$DESIGN_TMP"' EXIT
+trap 'python3 -I "$LIB" remove "$ROOT/$DESIGN_TMP"' EXIT
 ```
 
 This ensures that if any subsequent step fails (Step 5 PRD write, frontmatter patching), the temp file is removed and no orphan design spec exists (SC-7, EC-5 Critical).
@@ -985,6 +1026,11 @@ Compose the spec body as:
 
 Compute `spec_hash` = SHA-256 of the spec body content (everything below the frontmatter).
 
+Frontmatter + body go to disk in ONE helper call —
+`python3 -I "$LIB" file "$ROOT/.claude/specs/{feature-name}.md" <<'__ARTH_STATE_EOF__'`
+… `__ARTH_STATE_EOF__` (see "Writing state under `.claude/`"); the Write tool is
+denied for `.claude/` in unattended runs.
+
 Write the file with this frontmatter:
 
 ```markdown
@@ -1006,6 +1052,8 @@ The `phase: prd` marker tells `/implementation-plan` that this is a fresh PRD re
 After writing the PRD file successfully, finalize the design spec:
 
 ```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
 # 1. Patch the design spec temp file's spec_hash from PENDING to the real hash.
 DESIGN_BODY_HASH=$(python3 -c "
 import re, hashlib, sys
@@ -1016,9 +1064,8 @@ body = ' '.join(body.split())
 print(hashlib.sha256(body.encode()).hexdigest())
 " "$DESIGN_TMP")
 
-# Patch in place using sed (or a python frontmatter editor — keep the file otherwise byte-identical)
-sed -i.bak "s/^spec_hash: PENDING$/spec_hash: $DESIGN_BODY_HASH/" "$DESIGN_TMP"
-rm -f "${DESIGN_TMP}.bak"
+# Patch through the helper (sed -i is denied under claude -p) — keep the file otherwise byte-identical
+sed "s/^spec_hash: PENDING$/spec_hash: $DESIGN_BODY_HASH/" "$DESIGN_TMP" | python3 -I "$LIB" file "$ROOT/$DESIGN_TMP"
 
 # 2. Verify the patched file's spec_hash matches its body (sanity)
 # (Optional but cheap.)
@@ -1032,10 +1079,9 @@ rm -f "${DESIGN_TMP}.bak"
 PRD_FILE=".claude/specs/{feature-name}.md"
 PRD_DESIGN_SPEC_INJECTED=false
 if ! grep -q "^design_spec: " "$PRD_FILE"; then
-    sed -i.bak "/^spec_hash: /a\\
+    sed "/^spec_hash: /a\\
 design_spec: .claude/specs/{feature-name}-design.html
-" "$PRD_FILE"
-    rm -f "${PRD_FILE}.bak"
+" "$PRD_FILE" | python3 -I "$LIB" file "$ROOT/$PRD_FILE"
     PRD_DESIGN_SPEC_INJECTED=true
 fi
 
@@ -1045,16 +1091,15 @@ fi
 #   (a) remove the orphan .tmp design spec
 #   (b) if we added design_spec: to the PRD just now, strip it back out (idempotent)
 trap '
-    rm -f "$DESIGN_TMP";
+    python3 -I "$LIB" remove "$ROOT/$DESIGN_TMP";
     if [ "${PRD_DESIGN_SPEC_INJECTED:-false}" = "true" ] && [ -f "$PRD_FILE" ]; then
-        sed -i.bak "/^design_spec: \\.claude\\/specs\\/{feature-name}-design\\.html$/d" "$PRD_FILE"
-        rm -f "${PRD_FILE}.bak"
+        sed "/^design_spec: \\.claude\\/specs\\/{feature-name}-design\\.html$/d" "$PRD_FILE" | python3 -I "$LIB" file "$ROOT/$PRD_FILE"
     fi
 ' EXIT
 
 # 4. Atomic-rename .tmp to final path. After this, the file matches the */specs/*.md glob
 # and the drift hook becomes responsible for any future drift detection.
-mv "$DESIGN_TMP" ".claude/specs/{feature-name}-design.html"
+python3 -I "$LIB" rename "$ROOT/$DESIGN_TMP" "$ROOT/.claude/specs/{feature-name}-design.html"
 
 # 5. Release the trap — temp is gone, PRD frontmatter is committed, no rollback needed.
 trap - EXIT
@@ -1113,7 +1158,9 @@ fast-retrieval copy.
 DECISION="PRD generated: {feature-name} (feasibility: {GREEN|YELLOW|RED})"
 # Heading form (### …) so kg-ingest extracts it as its OWN node — a flat bullet
 # would be absorbed into the previous decision's body and never be queryable.
-printf '\n### %s — %s\n' "$(date +%F)" "$DECISION" >> .claude/knowledge/shared/decisions.md 2>/dev/null || true
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+printf '\n### %s — %s\n' "$(date +%F)" "$DECISION" | python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/decisions.md" 2>/dev/null || true
 KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
 [ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
 [ -x "$KG_WRITE" ] && "$KG_WRITE" decision "$DECISION" "planning" 2>/dev/null || true
@@ -1124,7 +1171,7 @@ Failure is non-fatal — the PRD file is the source of truth.
 ### 7. Cleanup
 
 After presenting:
-- Remove the breadcrumb: `rm -f .claude/verification-pending 2>/dev/null`
+- Remove the breadcrumb: `python3 -I "$LIB" remove "$ROOT/.claude/verification-pending"` (with the prelude from "Writing state under `.claude/`"; `rm` is denied under `claude -p`)
 - Do NOT spawn the completion-verifier here. The verifier's job is to compare a plan to a spec; with no plan yet, there's nothing to verify. `/implementation-plan` will run the verifier after the plan is written.
 
 ---

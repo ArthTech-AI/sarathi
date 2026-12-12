@@ -41,7 +41,7 @@ Pick the one closest to your work.
 
 ## State Management
 
-Progress is saved in `.claude/.wizard-state.json` so you can resume across sessions.
+Progress is saved in `.claude/.wizard-state.json` so you can resume across sessions. Write it with `python3 -I "$LIB" file "$ROOT/.claude/.wizard-state.json"` (see "Writing state under `.claude/`").
 
 **State schema:**
 ```json
@@ -65,7 +65,7 @@ Progress is saved in `.claude/.wizard-state.json` so you can resume across sessi
 - Read state at the start of every `/wizard` invocation
 - Write state after every step completion
 - On `/wizard resume`: read state, show summary, continue from `current_step`
-- On `/wizard reset`: delete `.claude/.wizard-state.json`
+- On `/wizard reset`: delete `.claude/.wizard-state.json` (`python3 -I "$LIB" remove "$ROOT/.claude/.wizard-state.json"`)
 - On `/wizard status`: read state, show progress table
 
 ---
@@ -102,7 +102,7 @@ Which step would you like to start with?
    > Project context: {CLAUDE.md content}
    > Structure with: Problem statement, Target user, Desired outcome, Success metrics, Scope, Open questions.
    > Write in plain language. Under 500 words.
-4. Save the brief output to `.claude/plans/{topic}-brief.md`
+4. Save the brief output to `.claude/plans/{topic}-brief.md` with the state helper
 5. Update state: step 1 complete, save file reference
 
 **After completion:**
@@ -414,3 +414,30 @@ On `/wizard resume`:
 ## Cost
 
 Negligible — inline tools only (JSON state, AskUserQuestion, file I/O). No agent spawns. Hands off to invoked skills.
+
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (wizard state and briefs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+

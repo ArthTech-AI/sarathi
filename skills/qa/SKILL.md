@@ -31,6 +31,32 @@ trigger: "run tests|test suite|qa|check quality|validate|verify|are tests passin
 
 **See also:** `## Reference: Four-Layer Test Strategy` (full layer details) · `## Reference: Monitor Integration — CI Status Watching` (event-driven staging/prod auto-watch) · `## Reference: MCP Automation Tiering` (PRIMARY/SECONDARY/TERTIARY tools) · `## Reference: qa-config.json Walkthrough` (full mode configuration).
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this skill goes through the toolkit helper (skill (monitor definitions, KB write-backs)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Mode Detection
 
 Parse the mode from the argument:
@@ -496,9 +522,9 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
 9. **Cleanup**: Shutdown all agents, TeamDelete, stop QA-started servers.
 
 10. **Knowledge Base + Knowledge Graph Update** (dual write — KB file + KG node):
-   - If a generated scenario caught a real bug → append to `qa-knowledge/bug-patterns.md` + `kg-write.sh domain "{bug pattern}" "qa"`
-   - If coverage audit found persistent gaps → append to `qa-knowledge/coverage-gaps.md` + `kg-write.sh domain "coverage gap: {area}" "qa"`
-   - If a test was flaky (passed then failed or vice versa) → note in `qa-knowledge/flaky-tests.md` + `kg-write.sh domain "flaky: {test}" "qa"`. When the post-test-summary hook injected a `TEST TRIAGE (decisions): flaky_* <conf>` line for that test this run (enforce-only, so never when `DECISIONS_MODE_RESOLVED` is `off`) and the test then passed on rerun, end the flaky-tests.md entry with `(decisions triage <conf>)` — nothing else about the entry changes
+   - If a generated scenario caught a real bug → append to `qa-knowledge/bug-patterns.md` (via the state helper) + `kg-write.sh domain "{bug pattern}" "qa"`
+   - If coverage audit found persistent gaps → append to `qa-knowledge/coverage-gaps.md` (via the state helper) + `kg-write.sh domain "coverage gap: {area}" "qa"`
+   - If a test was flaky (passed then failed or vice versa) → note in `qa-knowledge/flaky-tests.md` (via the state helper) + `kg-write.sh domain "flaky: {test}" "qa"`. When the post-test-summary hook injected a `TEST TRIAGE (decisions): flaky_* <conf>` line for that test this run (enforce-only, so never when `DECISIONS_MODE_RESOLVED` is `off`) and the test then passed on rerun, end the flaky-tests.md entry with `(decisions triage <conf>)` — nothing else about the entry changes
    - If a convention violation was caught by tests → `kg-write.sh convention "{violation}" "qa"`
    - Only write if there's something new — deduplicate against existing entries
 
@@ -1234,7 +1260,7 @@ after every push.
 
 ### Setup: Register the CI completion Monitor for staging
 
-Create `.claude/monitors/staging-qa.json`:
+Create `.claude/monitors/staging-qa.json` (through the state helper):
 ```json
 {
   "name": "staging-qa-watcher",
@@ -1292,7 +1318,7 @@ The QA suite uses three tiers of automation tooling. Always use the highest avai
 <a id="claude-qa-configjson-walkthrough"></a>
 ## Reference: qa-config.json Walkthrough
 
-Create `.claude/qa-config.json` in your project root to configure the QA suite.
+Create `.claude/qa-config.json` in your project root to configure the QA suite (a user-authored config: write it with the state helper too).
 All fields are optional — the suite runs with defaults when the file is absent.
 
 ### Full example

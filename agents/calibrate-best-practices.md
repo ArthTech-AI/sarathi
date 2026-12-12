@@ -19,6 +19,26 @@ Receives CALIBRATION_CONTEXT with:
 - `existing_profile`: contents of project-profile.md (optional — enriches detection)
 - `claude_md`: contents of CLAUDE.md
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies the Write/Edit tools for any `.claude/` path (sensitive-file rule).
+Write the file through the toolkit helper:
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/knowledge/shared/best-practices.md" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+```
+
+- Use a UNIQUE delimiter (`__ARTH_STATE_EOF__`). Quoting stops `$()`/backticks, but a
+  content line equal to the delimiter would still end the heredoc and run the rest as
+  shell — never let the content contain that line.
+- The helper writes only toolkit state paths (`.claude/project-profile.md`,
+  `.claude/{knowledge,agents,skills,specs,plans,qa-knowledge,okf}/`); settings, hooks
+  and `.git` are refused. Exit 3 = refused.
+
 ## Output Contract
 
 Return:

@@ -73,7 +73,7 @@
 # ~/.arthai/config.json has "dual_write": true). Prints "off" otherwise.
 # Pure local resolution — no network, always exit 0.
 #
-# Usage: arth-memory.sh {mode|status|scope-key|health|api-url|ensure-gitignore|scope-count|ensure-store|context-dir|hydrate|sync|push|emit-okf|group-id|dual-write-enabled|constraint-check|store-port|store-data-path} ...
+# Usage: arth-memory.sh {mode|status|scope-key|health|api-url|ensure-gitignore|ensure-ignored|scope-count|ensure-store|context-dir|hydrate|sync|push|emit-okf|group-id|dual-write-enabled|constraint-check|store-port|store-data-path} ...
 
 set -euo pipefail
 
@@ -171,13 +171,38 @@ _wire_pointer() {
   ln -sfn "$source" "$target"
 }
 
+# In a git work tree the ignores go to the repository's .git/info/exclude (local,
+# never committed), like hooks/project-setup.sh does: a tracked .gitignore edit
+# leaves the tree dirty, and /fix then refuses to sync (#779). Outside git,
+# .gitignore is written as before. A line already in .gitignore is not repeated.
+#
+# info/exclude patterns are anchored at the REPOSITORY top, while callers' paths
+# are relative to $root (often a monorepo subdirectory): each pattern is prefixed
+# with `git rev-parse --show-prefix`, or the subdirectory's files would not be
+# ignored (#782 security review).
 _ensure_gitignore() {
-  local gi="$1/.gitignore"
-  touch "$gi"
-  grep -qxF '.claude/knowledge' "$gi"          || echo '.claude/knowledge'          >>"$gi"
-  grep -qxF '.claude/project-profile.md' "$gi" || echo '.claude/project-profile.md' >>"$gi"
-  grep -qxF '.claude/okf' "$gi"                || echo '.claude/okf'                 >>"$gi"
-  grep -qxF '.claude/.arth-memory.env' "$gi"   || echo '.claude/.arth-memory.env'    >>"$gi"
+  local root="$1" gi="$1/.gitignore" target ex prefix line pat
+  shift
+  local -a lines
+  if [ "$#" -gt 0 ]; then lines=("$@")
+  else lines=(.claude/knowledge .claude/project-profile.md .claude/okf .claude/.arth-memory.env); fi
+  target="$gi"; prefix=""
+  if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    ex="$(git -C "$root" rev-parse --git-path info/exclude 2>/dev/null || true)"
+    case "$ex" in
+      "") ;;
+      /*) target="$ex" ;;
+      *)  target="$root/$ex" ;;
+    esac
+    prefix="$(git -C "$root" rev-parse --show-prefix 2>/dev/null || true)"
+  fi
+  mkdir -p "$(dirname "$target")" 2>/dev/null || true
+  [ "$target" = "$gi" ] && touch "$gi"
+  for line in "${lines[@]}"; do
+    grep -qxF "$line" "$gi" 2>/dev/null && continue
+    if [ "$target" = "$gi" ]; then pat="$line"; else pat="/${prefix}${line}"; fi
+    grep -qxF "$pat" "$target" 2>/dev/null || echo "$pat" >>"$target"
+  done
 }
 
 # ── subcommands ──────────────────────────────────────────────────────────────
@@ -253,7 +278,7 @@ cmd_api_url() {
   _resolve_api_url "$repo_root"
 }
 
-# Idempotently ensure <repo_root>/.gitignore covers every symlinked path plus
+# Idempotently ensure git ignores (info/exclude in a work tree, else .gitignore) cover every symlinked path plus
 # the .arth-memory.env probe cache — one append idiom (`_ensure_gitignore`),
 # reused by cmd_ensure_store (calibrate flow) and the session-bootstrap probe,
 # so gitignore management never forks into a second implementation.
@@ -261,6 +286,15 @@ cmd_ensure_gitignore() {
   local repo_root="${1:-$PWD}"
   _off && return 0
   _ensure_gitignore "$repo_root"
+}
+
+# Ignore specific generated paths (e.g. .claude/okf from /calibrate) the same way,
+# whatever the memory tier: info/exclude in a git work tree, .gitignore outside git.
+cmd_ensure_ignored() {
+  local repo_root="${1:-$PWD}"
+  shift || true
+  [ "$#" -gt 0 ] || return 0
+  _ensure_gitignore "$repo_root" "$@"
 }
 
 # Establish the store dir for a scope + gitignored symlinks from .claude/.
@@ -697,6 +731,7 @@ main() {
     health)       cmd_health "$@" ;;
     api-url)      cmd_api_url "$@" ;;
     ensure-gitignore) cmd_ensure_gitignore "$@" ;;
+    ensure-ignored) cmd_ensure_ignored "$@" ;;
     scope-count)  cmd_scope_count "$@" ;;
     ensure-store) cmd_ensure_store "$@" ;;
     context-dir)  cmd_context_dir "$@" ;;
@@ -709,7 +744,7 @@ main() {
     constraint-check) cmd_constraint_check "$@" ;;
     store-port)   cmd_store_port "$@" ;;
     store-data-path) cmd_store_data_path "$@" ;;
-    *) echo "usage: arth-memory.sh {mode|status|scope-key|health|api-url|ensure-gitignore|scope-count|ensure-store|context-dir|hydrate|sync|push|emit-okf|group-id|dual-write-enabled|constraint-check|store-port|store-data-path} ..." >&2; exit 2 ;;
+    *) echo "usage: arth-memory.sh {mode|status|scope-key|health|api-url|ensure-gitignore|ensure-ignored|scope-count|ensure-store|context-dir|hydrate|sync|push|emit-okf|group-id|dual-write-enabled|constraint-check|store-port|store-data-path} ..." >&2; exit 2 ;;
   esac
 }
 

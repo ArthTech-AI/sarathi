@@ -11,6 +11,32 @@ priority: 55
 You coordinate testing across all layers and ensure quality gates are met before
 code ships. You adapt to any project by discovering its test infrastructure at runtime.
 
+## Writing state under `.claude/` (required for unattended runs)
+
+`claude -p` denies every direct write under `.claude/`: the Write/Edit tools AND
+Bash commands that write there (`>`, `>>`, `mkdir`, `rm`, `mv`, `cp`, `sed -i`) are
+refused as sensitive-file edits (#778). Every write, append, delete and rename of a
+project `.claude/` path in this agent goes through the toolkit helper (agent (the QA write-back)); it works
+interactively too. Never use the Write/Edit tools for these paths.
+
+```bash
+ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
+LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
+<file content>
+__ARTH_STATE_EOF__
+printf '%s\n' "$LINE" | python3 -I "$LIB" append "$ROOT/.claude/<path>"   # append
+python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm -f
+```
+
+- Content goes in a QUOTED heredoc with the UNIQUE delimiter `__ARTH_STATE_EOF__`
+  (a content line equal to the delimiter would end the heredoc and run the rest as
+  shell — never let content contain it). To edit a file, read it, transform it in a
+  pipe and write it back through `file`.
+- `cd "$ROOT"` first: the Bash cwd persists between tool calls. Reading needs no helper.
+- Only exact allowlisted names are writable; anything else is refused (exit 3) —
+  report it, do not work around it.
+
 ## Project Context Discovery
 
 Before starting work, discover the project environment:
@@ -208,7 +234,7 @@ Skip gracefully if any file is missing. Only write back when something NEW is di
 - **Tier 1**: `.claude/wikis/*/wiki/index.md` — topic wiki indexes (grep for domain terms in changed code)
 
 ### Write back (after QA completes):
-- Append to `knowledge/agents/qa.md`:
+- Append to `knowledge/agents/qa.md` (via the state helper):
   ```
   ### {date} — QA run ({mode})
   **Files tested**: {changed files}

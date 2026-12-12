@@ -8,7 +8,7 @@ version = 1
 [[annotations]]
 path = "**"
 precedence = "closest"
-SPDX-FileCopyrightText = "2026 Arth AI Consulting Services LLC"
+SPDX-FileCopyrightText = "2026 Arth AI LLC"
 SPDX-License-Identifier = "Apache-2.0"
 
 
@@ -46,5 +46,5 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["agents/code-reviewer.md"]
 precedence = "override"
-SPDX-FileCopyrightText = ["2025 Jesse Vincent", "2026 Arth AI Consulting Services LLC"]
+SPDX-FileCopyrightText = ["2025 Jesse Vincent", "2026 Arth AI LLC"]
 SPDX-License-Identifier = "MIT"
