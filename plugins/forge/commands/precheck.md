@@ -22,7 +22,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -97,7 +97,7 @@ If all pass:
 ```bash
 # Write precheck marker (triage router checks this before allowing /pr)
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 echo "$(date +%s) $(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')" | python3 -I "$LIB" file "$ROOT/.claude/.precheck-passed"
 ```
 ```
@@ -109,7 +109,7 @@ If any fail:
 ```bash
 # Remove stale marker on failure
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" remove "$ROOT/.claude/.precheck-passed" 2>/dev/null || true
 ```
 ```

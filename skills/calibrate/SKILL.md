@@ -22,7 +22,7 @@ helper — it works interactively too, and a Bash call is not subject to that ru
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/project-profile.md" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -79,8 +79,8 @@ test -f "$CLAUDE_PROJECT_DIR/.claude/project-profile.md"
 the user sees what we picked, why, the cost spread, and how to switch:
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment calibrate)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder calibrate)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment calibrate)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder calibrate)
 ```
 
 **Case 1 — User passed mode arg explicitly** (`/calibrate full|rescan|recommend|status|best-practices`):
@@ -137,7 +137,7 @@ way: when it prints `BLOCK_PRESENT`, CLAUDE.md already has it.
 CMD="${CLAUDE_PROJECT_DIR:-$PWD}/CLAUDE.md"
 MANAGED_START="<!-- >>> claude-agents toolkit (DO NOT EDIT THIS BLOCK) >>> -->"
 MANAGED_END="<!-- <<< claude-agents toolkit <<< -->"
-TPL="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/templates/CLAUDE.md.managed-block"
+TPL="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/templates/CLAUDE.md.managed-block"
 if [ ! -f "$CMD" ]; then echo "NO_CLAUDE_MD"
 elif grep -qF "$MANAGED_START" "$CMD"; then echo "BLOCK_PRESENT"
 elif git -C "$(dirname "$CMD")" ls-files --error-unmatch -- CLAUDE.md >/dev/null 2>&1; then echo "BLOCK_SKIPPED_TRACKED"
@@ -161,7 +161,7 @@ knowledge is never committed per-repo. Sub-agents that write `.claude/knowledge/
 straight into the store.
 
 ```bash
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh"
 ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 SCOPE="$(cd "$ROOT" && git remote get-url origin 2>/dev/null \
   | sed -E 's#\.git$##; s#.*[:/]([^/]+/[^/]+)$#\1#' | tr '[:upper:]' '[:lower:]')"
@@ -277,7 +277,7 @@ When adding a new calibrate phase, classify it here first: shared (hydratable) o
 
 ### Load Model Policy (Single Source of Truth)
 
-Before spawning any sub-agent, read `model-policy.yml` once — resolve from the first that exists: `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` (marketplace plugin), `~/.claude-agents/model-policy.yml` (git-clone install), then `.claude/model-policy.yml` (project copy). Build:
+Before spawning any sub-agent, read `model-policy.yml` once — resolve from the first that exists: `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` (the one toolkit root, OD-60), then `.claude/model-policy.yml` (project copy). Build:
 
 ```
 POLICY[agent_key] = { "model": ..., "effort": ..., "fallback": ... }
@@ -412,8 +412,7 @@ Run AFTER all three Phase 5 sub-agents have returned (it reads the files
 calibrate-knowledge wrote):
 
 ```bash
-KG_INGEST="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-ingest.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_INGEST" ] || KG_INGEST=".claude/skills/knowledge-graph/kg-ingest.sh"   # symlink install
+KG_INGEST="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-ingest.sh"   # toolkit root from the one resolver (OD-60)
 bash "$KG_INGEST" --rebuild
 ```
 
@@ -429,7 +428,7 @@ standard (queryable by any OKF consumer / agent). Deterministic, no engine or LL
 it just transforms the markdown, so it runs whether or not memory is configured.
 
 ```bash
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh"
 ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 if [ -f "$LIB" ]; then
   bash "$LIB" emit-okf "$ROOT/.claude/knowledge" "$ROOT/.claude/okf" "$SCOPE"   # SCOPE from Phase 0d
@@ -451,7 +450,7 @@ next developer/clone HYDRATEs instead of regenerating). It does NOT run on the H
 (the knowledge already came from memory).
 
 ```bash
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh"
 ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 if [ -f "$LIB" ] && [ "$(bash "$LIB" status)" = "configured" ]; then
   bash "$LIB" push "$SCOPE" "$ROOT"   # SCOPE resolved in Phase 0d
@@ -502,13 +501,13 @@ user is approving a CI workflow install). Single question, header `CI refresh`, 
 1. **Install** *(Recommended)* — add `.github/workflows/arth-memory-refresh.yml`.
 2. **Skip** — don't install; re-offer on the next full calibration.
 
-On **Install**: resolve the vendored template via the three-path fallback — try
-`$CLAUDE_PROJECT_DIR/.claude/skills/calibrate/templates/on-merge-refresh.yml`, else
-`$CLAUDE_PLUGIN_ROOT/skills/calibrate/templates/on-merge-refresh.yml`, else
-`$CLAUDE_PLUGIN_ROOT/commands/templates/on-merge-refresh.yml` (compiled marketplace
+On **Install**: resolve the vendored template under the one toolkit root (OD-60;
+never a copy inside the project) — TK = the toolkit root printed by `bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}'`; try
+`TK/skills/calibrate/templates/on-merge-refresh.yml`, else
+`TK/commands/templates/on-merge-refresh.yml` (compiled marketplace
 bundles flatten user-invocable skills into `commands/`) — and copy it to
 `.github/workflows/arth-memory-refresh.yml` (create `.github/workflows/` if needed).
-If none of the three paths exists (an edition that ships without the arth-memory
+If neither path exists (an edition that ships without the arth-memory
 template), silently skip the rest of this step — fail-open, like the gates above.
 NEVER overwrite an existing file (gate 3 already guarantees absence; if a race makes it
 appear, skip and print the gate-3 line instead). Then print:
@@ -542,9 +541,9 @@ Differences from full calibration:
 - If new custom agents are recommended, spawn installer to create them
 - If only profile updates, skip installer
 - Update file hashes in `.claude/knowledge/meta/change-detection.md`
-- **Rebuild knowledge graph**: run `bash "$KG_INGEST" --rebuild` (KG_INGEST resolved as in Phase 5: `${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-ingest.sh`, else `.claude/skills/knowledge-graph/kg-ingest.sh`) to re-index any KB changes since last calibration
+- **Rebuild knowledge graph**: run `bash "$KG_INGEST" --rebuild` (KG_INGEST resolved as in Phase 5, under the one toolkit root) to re-index any KB changes since last calibration
 - **Re-push to memory** (if arth-memory is configured): after the profile/KB updates, run
-  `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" push "$SCOPE" "$ROOT"` so
+  `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" push "$SCOPE" "$ROOT"` so
   the org store reflects the rescanned knowledge (supersede is idempotent). Skip when memory
   is not configured. After the re-push, also run **Step 5d — offer on-merge memory refresh (CI)**
   (same gates; it silently no-ops when already installed or memory is off).

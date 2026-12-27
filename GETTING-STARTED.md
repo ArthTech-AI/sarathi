@@ -713,6 +713,9 @@ Skills are invoked with `/name` in Claude Code. The portable skills below ship w
 | `/ship` | `/ship` | One-shot commit + push + PR shortcut |
 | `/share` | `/share <plan-name> [--format md\|slack\|twitter]` | Format plans/strategies for sharing — adds attribution, cleans sensitive info |
 | `/review-pr` | `/review-pr <#N\|branch> [--type bug\|feature]` | Differentiated PR review — scope compliance, regression tests, behavior contract |
+| `/adversarial-pr-review` | `/adversarial-pr-review [#N\|branch] [--base ref] [--attackers N]` | Adversarial PR review — parallel cheap attackers propose concrete failure scenarios, a sonnet verifier confirms them against the code and assigns severity (`ATTACK-n` findings) |
+| `/security-review` | `/security-review [scope] [--base ref]` | Read-only security review — deterministic scan first (secrets, injection sinks, dangerous APIs, lockfile CVE check), then cheap-tier triage and sonnet confirmation with CWE/OWASP mapping and severity |
+| `/red-team-security-review` | `/red-team-security-review [scope] [--base ref]` | Red-team security review — attack surface map, STRIDE threat hypotheses, cheap validation, sonnet verdict with exploitability and fix hint |
 | `/revert-check` | `/revert-check` | Detect accidental reverts of recently-merged PRs in the working tree before commit |
 | `/issue` | `/issue <title>`, `/issue close #N`, `/issue list`, `/issue remind` | GitHub issue management: create, close, list open, remind on stale issues |
 | `/docs` | `/docs <audit\|write\|check>` | Audit and generate documentation for skills, agents, and hooks |

@@ -290,7 +290,7 @@ HOOK_DESCRIPTIONS = {
     "pre-task-context": "Injects relevant project context before tool execution",
     "pre-server-port-guard": "Prevents port conflicts when starting dev servers",
     "post-test-summary": "Summarizes test results after test commands; with Arth Decisions on, adds one TEST TRIAGE line (flaky vs real) on failures",
-    "post-edit-lint": "Auto-lints files after edits",
+    "post-edit-lint": "Lints edited files when you opt the project in (off by default)",
     "post-deploy-health": "Checks deployment health endpoints after deploy",
     "post-diff-test-compare": "Compares test results before/after changes",
     "post-git-state": "Tracks git state changes after git operations",
@@ -520,6 +520,9 @@ New here? Read [What is arthai?](docs/what-is-arthai.md) (2 minutes), then follo
 | Build a feature from a plan | `/implement my-feature` |
 | Fix a bug properly (root cause + regression tests) | `/fix #42` |
 | Run QA on my changes | `/qa` |
+| Review a branch or repo for security issues | `/security-review` |
+| Try to break a PR before merge | `/adversarial-pr-review` |
+| Threat-model a system (STRIDE red team) | `/red-team-security-review` |
 | Ship a PR | `/precheck` then `/pr` |
 | Repair a failing CI pipeline | `/ci-fix` |
 | Check service health / triage an incident | `/sre status`, `/incident` |

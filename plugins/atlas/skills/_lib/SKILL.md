@@ -23,6 +23,8 @@ call. There is no user-facing entry point.
 | `decisions-guard.md` | Canonical contract for every Arth Decisions caller: env keys, mode ladder, latency budget, request pipeline, question-file schema, log row, stats/auto-revert, offline harness, hook rules (§9), gate call sites (§10). Sibling of `workflow-guard.md`. |
 | `decisions-state.sh` | The ONE command every Phase 1 gate call site runs (`decisions-guard.md` §10): `decisions-state.sh <gate> --mode $DECISIONS_MODE_RESOLVED --skill S --step T <inputs…>` → exactly `decision=<token>` + `ids=<json>`, exit 0 always; `--mode off` runs nothing (no python3); python3 or `decisions-state.py` missing → `decision=off`. `outcome <gate> --ids …` back-fills. |
 | `decisions-state.py` | `decisions-state.sh`'s implementation (python3 stdlib only) and the only caller of `decisions.sh` for gates: builds each gate's state JSON from argv-named files (never stdin), computes today's `old_decision` in code, runs `decisions.sh mode --gate` then `decisions.sh ask`, applies the question file's thresholds (act/flag/clear) and prints the decision token; `decision=fallback` on any wrapper failure. Phase 1 gates: `verifier_qa verifier_pr pbt review_depth triage strategy a2 kb_dedupe`. Phase 2 selectors (`decisions-guard.md` §11): `implement_mode implement_delegation autopilot_classify fix_depth fix_review fix_pregate pr_triage pr_bugfix pr_feature pr_findings ext_rules incident_classify incident_consistency comment_size spawn_lane` — `_score()` reads Score answers (act/flag are confidence floors; sum bands use level indexes 0–3); `autopilot_classify` prints a third line `overrides=<json>`; `pr_findings`/`ext_rules` fan out with `--index N` (caps 20/30, `--count` prints the integer, third line `finding=`/`rule=`); `pr_triage --pr N` persists its ids in `.claude/.decisions-pending-outcomes.jsonl` for `outcome pr_triage --pr N --review-decision …`. |
+| `arth_envfile.py` | The one schema for the toolkit's KEY=value env files (`.claude/.arth-otel.env`, `.claude/.claude-agents.conf`, `.claude/.arth-decisions.env` and its legacy name): per-file key allowlist, a value charset that can never execute when sourced, a loopback-only OTEL endpoint. Also the readers' CLI (`read` / `get`): hooks and `install.sh` load these files through it and never source them, because a cloned repo can commit them. |
+| `env-write.py` | The only writer of those env files (`set` / `unset` / `remove` / `decisions-mode` / `check`); targets are names, not paths. Atomic writes through a `.claude` directory fd opened with `O_NOFOLLOW`; a home or `/` project root is refused. `decisions-mode off` reaches both decisions file names and both key names and replaces a symlink, so off always wins. `state-write.py` refuses these files. |
 | `extensions-context.sh` | Sourced helper for the extensions framework: `emit_extensions_context <skill>` (Markdown block for spawned-agent prompts, code-reviewer Section 0) and `emit_extensions_rules_json <skill>` (JSON array `{pack_id, rule_id, title, rule_text, remediation, applies_to_globs}` from the same pack markdown, waived rules excluded — the `--rules` input of the `ext_rules` gate). Zero overhead when `.claude/extensions/.enabled.json` is absent. |
 | `decisions/verifier.json` | Shared verifier question bundle (5 nouls, act 0.85 / flag 0.15) for `/qa` Step 11 (`verifier_qa`) and `/pr` Completion Verification (`verifier_pr`). Lives here, not per skill: symlinks are dropped by the plugin compiler's `rsync --no-links`, and a copy would split calibration by `question_hash`. |
 | `decisions/triage.json` | Shared test-failure triage bundle (Choice `cause` + Noul `matches_known_flaky`, act 0.8 / flag 0.5) for `hooks/post-test-summary.sh` (`ARTH_DECISIONS_CONTEXT=hook`), `/ci-fix` Step 5 and `/qa` Step 10 — gate `triage`. |
@@ -67,13 +69,13 @@ call. There is no user-facing entry point.
 
 ```bash
 # Increment counter (returns new count)
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment <skill-name>)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment <skill-name>)
 
 # Should the verbose keystroke hint be shown? ("yes" / "no")
-SHOW_HINT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-hint <skill-name>)
+SHOW_HINT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-hint <skill-name>)
 
 # Read raw counter state (count last_used)
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" get <skill-name>
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" get <skill-name>
 ```
 
 ## Concurrency

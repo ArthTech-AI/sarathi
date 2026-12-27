@@ -8,17 +8,40 @@
 #   * The process environment wins over the file (either name; the Python side
 #     resolves new-before-old and prints the one conflict warning).
 #
-# The file is untrusted input: it is NEVER dot-sourced or eval'd, only read
-# with grep + cut. Expects PROJECT_DIR. Sets and exports the file's values for
+# The file is untrusted input: it is NEVER dot-sourced or eval'd; only the
+# lines that pass the shared schema (arth_envfile.py) are read. Expects
+# PROJECT_DIR. Sets and exports the file's values for
 # backend / URL / model / outage fallback / health, and hands the file's mode
 # to the Python side as the internal ENVFILE_MODE value. Aliases are removed in
 # 1.2.0.
 
+# Only lines that pass the shared schema count (skills/_lib/arth_envfile.py):
+# a committed file must not point the wrapper at another host (it would send
+# the API key there) or set values outside each key's allowlist. Parsed once
+# per file; no python3 or no parser = no values (fail-secure: mode off).
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
+_DECISIONS_ENV_CACHE_FILE=""
+_DECISIONS_ENV_CACHE=""
 _decisions_env_get() {
-  local file="$1" key="$2"
+  local file="$1" key="$2" lib
   [ -f "$file" ] || return 1
-  grep -q "^${key}=" "$file" 2>/dev/null || return 1
-  grep -m1 "^${key}=" "$file" 2>/dev/null | cut -d= -f2-
+  if [ "$file" != "$_DECISIONS_ENV_CACHE_FILE" ]; then
+    lib="${_DECISIONS_DIR:-$ARTH_SELF_DIR}/arth_envfile.py"
+    _DECISIONS_ENV_CACHE="$(python3 -I "$lib" lines decisions "$file" 2>/dev/null || true)"
+    _DECISIONS_ENV_CACHE_FILE="$file"
+  fi
+  # here-strings, not pipes: `grep -q` under pipefail can SIGPIPE the writer (L-73)
+  grep -q "^${key}=" <<<"$_DECISIONS_ENV_CACHE" || return 1
+  grep -m1 "^${key}=" <<<"$_DECISIONS_ENV_CACHE" | cut -d= -f2-
 }
 
 # First defined of: new name, legacy name (value may be empty only if set).

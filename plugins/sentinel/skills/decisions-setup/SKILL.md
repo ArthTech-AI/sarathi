@@ -45,19 +45,17 @@ else). `uninstall` → jump to **Step 7**.
 
 ```bash
 CFG="$HOME/.arthai/config.json"
-POSTURE=$(python3 -c "import json;print(json.load(open('$CFG')).get('posture',''))" 2>/dev/null || echo "")
-STACK=$(python3 -c "import json;print(json.load(open('$CFG')).get('stack',''))" 2>/dev/null || echo "")
+POSTURE=$(python3 -I -c "import json;print(json.load(open('$CFG')).get('posture',''))" 2>/dev/null || echo "")
+STACK=$(python3 -I -c "import json;print(json.load(open('$CFG')).get('stack',''))" 2>/dev/null || echo "")
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-DECISIONS="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/skills/_lib/decisions.sh"
-[ -f "$DECISIONS" ] || DECISIONS="$REPO_ROOT/skills/_lib/decisions.sh"
+DECISIONS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh"
 # The env file the wrapper READS: the new name when it exists (it then wins as a
 # whole file), else the legacy one. Every write and switch targets that file.
 ENV_FILE="$REPO_ROOT/.claude/.arth-decisions.env"
 LEGACY_ENV_FILE="$REPO_ROOT/.claude/.arth-jev.env"                     # legacy alias
 [ -e "$ENV_FILE" ] || [ ! -e "$LEGACY_ENV_FILE" ] || ENV_FILE="$LEGACY_ENV_FILE"
 # The terminal-side key helper — same two install paths as the wrapper.
-KEYS_SH="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/scripts/arth-keys.sh"
-[ -f "$KEYS_SH" ] || KEYS_SH="$REPO_ROOT/scripts/arth-keys.sh"
+KEYS_SH="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/arth-keys.sh"
 ```
 
 - `STACK` absent → treat as `claude-only` (N1: absent config is today's
@@ -145,8 +143,6 @@ helper writes it (umask 177, mode 600, replace-by-name).
    ```bash
    echo "In a separate terminal, run (input is hidden there):"
    echo "  bash \"$KEYS_SH\" set TYPESAFE_API_KEY"
-   echo "  # symlink install: bash ~/.claude-agents/scripts/arth-keys.sh set TYPESAFE_API_KEY"
-   echo "  # plugin install:  bash \"${CLAUDE_PLUGIN_ROOT}/scripts/arth-keys.sh\" set TYPESAFE_API_KEY"
    echo "  # all keys at once (online decisions, Cloudflare pair, Vercel, Fireworks): bash \"$KEYS_SH\" wizard"
    ```
    The `wizard` form walks every known name with Enter-to-skip, so a user
@@ -174,8 +170,7 @@ helper writes it (umask 177, mode 600, replace-by-name).
    wrapper reads `~/.arthai/.env` itself: no key value in the process env,
    no value in this transcript.
    ```bash
-   PROBE_Q="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/skills/decisions-setup/decisions/probe.json"
-   [ -f "$PROBE_Q" ] || PROBE_Q="$REPO_ROOT/skills/decisions-setup/decisions/probe.json"
+   PROBE_Q="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/decisions-setup/decisions/probe.json"
    PROBE_STATE="$(mktemp)"
    printf '{"probe":"ok","source":"decisions-setup"}\n' > "$PROBE_STATE"
    env -u ARTH_DECISIONS_FAKE_RESPONSES ARTH_DECISIONS_MODE=shadow ARTH_DECISIONS_BACKEND=direct ARTH_DECISIONS_TIMEOUT_MS=5000 ARTH_DECISIONS_STATE_DIR="$(mktemp -d)" bash "$DECISIONS" ask "$PROBE_STATE" "$PROBE_Q" --skill decisions-setup --step probe >/dev/null 2>"$PROBE_STATE.err"
@@ -299,17 +294,16 @@ here.
 # resolver may map to a LAN or IPv6 address. A runtime is offered only when it
 # answers on loopback AND its US-1 probe outcome (tests/manual/decisions-local-probe.py)
 # is A or B; outcome C, "pending" or no record means "not offered".
-OUTCOMES="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/skills/_lib/decisions/local-probe-outcome.json"
-[ -f "$OUTCOMES" ] || OUTCOMES="$REPO_ROOT/skills/_lib/decisions/local-probe-outcome.json"
+OUTCOMES="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/local-probe-outcome.json"
 # Test suites only: ARTH_DECISIONS_LOCAL_OUTCOMES is honoured solely together with ARTH_DECISIONS_TEST=1.
 [ "${ARTH_DECISIONS_TEST:-}" = 1 ] && [ -n "${ARTH_DECISIONS_LOCAL_OUTCOMES:-}" ] && OUTCOMES="$ARTH_DECISIONS_LOCAL_OUTCOMES"
-probe_outcome() { python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],'C'))" "$OUTCOMES" "$1" 2>/dev/null || echo C; }
+probe_outcome() { python3 -I -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],'C'))" "$OUTCOMES" "$1" 2>/dev/null || echo C; }
 local_state() {  # $1 = runtime name, $2 = loopback port → ready | no_model | unverified | not_responding
   case "$(probe_outcome "$1")" in A|B) ;; *) echo unverified; return ;; esac
   # No proxy (a proxy env var must never route the probe). A 2xx alone is not enough:
   # the body must be JSON listing at least one model, else the runtime is up with "no model".
   BODY=$(curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$2/v1/models" 2>/dev/null) || { echo not_responding; return; }
-  printf '%s' "$BODY" | python3 -c "import json,sys;d=json.load(sys.stdin).get('data');sys.exit(0 if isinstance(d,list) and d else 1)" 2>/dev/null \
+  printf '%s' "$BODY" | python3 -I -c "import json,sys;d=json.load(sys.stdin).get('data');sys.exit(0 if isinstance(d,list) and d else 1)" 2>/dev/null \
     && echo ready || echo no_model
 }
 local_msg() {  # $1 = lmstudio|ollama, $2 = state: the one user-facing line for a runtime that is not ready
@@ -383,7 +377,7 @@ model, only talks to 127.0.0.1, and takes about 3 s per runtime:
 # --save (write ~/.arthai/decisions/decisions-local-runtime.json) only on the write path; a probe-only check writes nothing.
 DL_SAVE=""; [ "${STACK:-}" = claude-plus-local ] && DL_SAVE=--save
 DL="${DL_JSON:-$(bash "$DECISIONS" detect-local --json $DL_SAVE 2>/dev/null)}"
-printf '%s' "$DL" | python3 -c '
+printf '%s' "$DL" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 hw = d["hardware"]
@@ -537,7 +531,7 @@ export LC_ALL=C
 safe_id() { case "$1" in ""|-*|*..*|*[!A-Za-z0-9._:/@+-]*) return 1 ;; esac; [ "${#1}" -le 128 ]; }
 if [ "${ARTH_DECISIONS_BACKEND:-}" = local ] && [ "${DECISIONS_MODE_CHOICE:-}" = enforce ]; then
   DL="${DL_JSON:-$(bash "$DECISIONS" detect-local --json 2>/dev/null)}"
-  DL_IN="$DL" python3 - <<'PY'
+  DL_IN="$DL" python3 -I - <<'PY'
 import json, os
 try:
     d = json.loads(os.environ["DL_IN"])

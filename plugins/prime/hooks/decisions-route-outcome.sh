@@ -20,6 +20,14 @@
 
 set -euo pipefail
 
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 PENDING="$PROJECT_DIR/.claude/.decisions-pending-outcomes.jsonl"
 for _dec_n in .decisions-pending-outcomes.jsonl .jev-pending-outcomes.jsonl; do   # legacy alias: the ledger's two names
@@ -38,7 +46,7 @@ if [ -z "$TOOL_INPUT" ] && [ ! -t 0 ]; then
     TOOL_INPUT="$(head -c 65536 2>/dev/null || true)"
 fi
 [ -n "$TOOL_INPUT" ] || exit 0
-SKILL_NAME="$(printf '%s' "$TOOL_INPUT" | python3 -c '
+SKILL_NAME="$(printf '%s' "$TOOL_INPUT" | arth_py -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -55,36 +63,14 @@ for k in ("skill", "name", "skill_name"):
 ' 2>/dev/null || true)"
 [ -n "$SKILL_NAME" ] || exit 0
 
-# Resolve the helper and the wrapper the same way triage-router.sh does:
-# follow this hook's symlink back to the toolkit checkout, then the plugin
-# root, then the default toolkit path.
-_hook_self="${BASH_SOURCE[0]}"
-while [ -L "$_hook_self" ]; do
-    _hook_link="$(readlink "$_hook_self" 2>/dev/null || true)"
-    [ -n "$_hook_link" ] || break
-    case "$_hook_link" in
-        /*) _hook_self="$_hook_link" ;;
-        *)  _hook_self="$(dirname "$_hook_self")/$_hook_link" ;;
-    esac
-done
-_HOOK_DIR="$(cd "$(dirname "$_hook_self")" 2>/dev/null && pwd || echo "/nonexistent")"
-DECISIONS_HELPER=""
-for _d in "$_HOOK_DIR" "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/hooks" "${HOME:-/nonexistent}/.claude-agents/hooks"; do
-    if [ -f "$_d/lib/decisions-routing.py" ]; then DECISIONS_HELPER="$_d/lib/decisions-routing.py"; break; fi
-done
-DECISIONS_SH=""
-for _c in "$PROJECT_DIR/.claude/skills/_lib/decisions.sh" \
-          "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/_lib/decisions.sh" \
-          "$_HOOK_DIR/../skills/_lib/decisions.sh" \
-          "${HOME:-/nonexistent}/.claude-agents/skills/_lib/decisions.sh"; do
-    if [ -f "$_c" ]; then DECISIONS_SH="$_c"; break; fi
-done
+DECISIONS_HELPER="$(arth_tk_path hooks/lib/decisions-routing.py)"
+DECISIONS_SH="$(arth_tk_path skills/_lib/decisions.sh)"   # toolkit copy only (OD-47)
 [ -n "$DECISIONS_HELPER" ] && [ -n "$DECISIONS_SH" ] || exit 0
 
 # The helper takes the newest pending route row, maps the skill to its route
 # and back-fills the log row. Bounded by the helper's own 3 s subprocess
 # timeout (no `timeout` binary on macOS); exit 0 whatever happens.
 _dec_legacy_env=(JEV_CONTEXT=hook)                                             # legacy alias
-CLAUDE_PROJECT_DIR="$PROJECT_DIR" ARTH_DECISIONS_CONTEXT=hook \
-    env "${_dec_legacy_env[@]}" python3 "$DECISIONS_HELPER" --outcome-for-skill "$SKILL_NAME" --decisions-sh "$DECISIONS_SH" >/dev/null 2>&1 || true
+( export CLAUDE_PROJECT_DIR="$PROJECT_DIR" ARTH_DECISIONS_CONTEXT=hook "${_dec_legacy_env[@]}"
+  arth_py "$DECISIONS_HELPER" --outcome-for-skill "$SKILL_NAME" --decisions-sh "$DECISIONS_SH" ) >/dev/null 2>&1 || true
 exit 0

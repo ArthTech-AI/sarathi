@@ -1,6 +1,6 @@
 ---
 name: fix
-description: "Formal bug fix pipeline — root cause analysis, scope lock, behavior contract, differential testing, regression proof. Usage: /fix <description|#issue> <--severity critical|high|medium|low> <--hotfix|--lite|--lite-strict|--verified|--full|--swarm> <--decisions off|shadow|enforce>"
+description: "Formal bug fix pipeline — root cause analysis, scope lock, behavior contract, differential testing, regression proof. Usage: /fix <description|#issue> <--severity critical|high|medium|low> <--hotfix|--lite|--lite-strict|--verified|--full|--swarm> <--decisions off|shadow|enforce> <--non-interactive>"
 verifier-hints: '{"input":[".claude/.fix-behavior-contract.md"],"output":["changed-files"],"checks":["files-changed","behavior-contract"]}'
 priority: 30
 trigger: "fix|bug|broken|regression|debug|error|not working|wrong output|exception|fails|failing"
@@ -37,6 +37,7 @@ Every guardrail is enforceable. No guessing.
 | `/fix #123 --swarm` | Alias for `--full` |
 | `/fix --severity high token refresh fails silently` | Severity + description |
 | `/fix #123 --decisions shadow` | Per-invocation Arth Decisions mode override (`off\|shadow\|enforce`, see below) |
+| `/fix #123 --non-interactive` | Never prompt (same as `CLAUDE_AUTOPILOT=1` / `CI=true`); needs-input ends the run non-zero |
 
 **Investigation depth flags** (`--hotfix` / `--lite` / `--lite-strict` / `--verified` / `--full` / `--swarm`):
 - All six are mutually exclusive — pick one or let auto-detection fire (default behavior, see Step 1.3)
@@ -63,7 +64,7 @@ interactively too:
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/.fix-behavior-contract.md" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -117,9 +118,10 @@ In non-interactive mode (CI / autopilot), missing description is a hard
 error — don't prompt; print `/fix: bug description required (positional arg
 or #N issue ref)` and exit non-zero.
 
-**Non-interactive mode (applies to the whole run):** active when env
-`CLAUDE_AUTOPILOT=1` or `CI=true`, or when the run was Monitor/webhook-triggered
-(see Monitor Integration). In non-interactive mode the skill never prompts.
+**Non-interactive mode (applies to the whole run):** active when `--non-interactive`
+is passed, or env `CLAUDE_AUTOPILOT=1` or `CI=true`, or when the run was
+Monitor/webhook-triggered (see Monitor Integration). In non-interactive mode the
+skill never prompts (no `AskUserQuestion`).
 Checkpoints with a documented non-interactive default take it:
 - This step's missing-description → hard error (above)
 - Depth-ambiguity prompt (Step 1.3) → `[auto]` (already its default; the 1.3-J `fix_depth` recommendation applies to it when Arth Decisions is not off)
@@ -176,9 +178,9 @@ Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard — keep each command
 trivial, same discipline as the org-memory block further down):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Context below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Context below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph Context below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -202,8 +204,7 @@ above. An arth-memory gate that printed anything other than `configured`
 (including "No such file") is not a reason to skip it: that is exactly the case
 this query covers. Run the block below as written:
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     # Extract keywords from the bug description and query the graph
     kg_result=$("$KG_SCRIPT" "<extract 3-5 keywords from bug description>" --top 10 --threshold 0.3 2>/dev/null)
@@ -280,7 +281,7 @@ SKILL_EXTENSIONS: composition == "extend" and integrates_with == "fix"
 
 If no registry exists or JSON is malformed, all maps are empty — generic agents run unchanged.
 
-**Load model policy**: read `model-policy.yml` (resolve `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` first, then `~/.claude-agents/model-policy.yml`, then `.claude/model-policy.yml`) and build
+**Load model policy**: read `model-policy.yml` (resolve `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` first (the one toolkit root, OD-60), then `.claude/model-policy.yml`) and build
 `POLICY[agent_key] = { "model", "effort", "fallback" }`. Every spawn in this run — the
 Step 1.2b explore-light scout, the Step 1.3 investigation swarm, the implementation
 agent, and the review swarm — references `AGENT_SUBSTITUTIONS['<key>'] or "<default>"`
@@ -385,7 +386,7 @@ When Arth Decisions is not `off` and the `fix_depth` gate (1.3-J below — it ru
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -400,7 +401,7 @@ printf '%s\n' "$BUG_DESCRIPTION" > "$DECISIONS_TMP/fix-description.txt"
 printf '%s\n' "$TRACEBACK" > "$DECISIONS_TMP/fix-traceback.txt"
 git log -5 --format='%h %s' -- $TRACE_FILES > "$DECISIONS_TMP/fix-commits.txt"
 grep -rli "$SYMPTOM_KEYWORDS" .claude/qa-knowledge/incidents/ > "$DECISIONS_TMP/fix-incidents.txt" 2>/dev/null
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" fix_depth --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 1.3 --description "$DECISIONS_TMP/fix-description.txt" --traceback "$DECISIONS_TMP/fix-traceback.txt" --commits "$DECISIONS_TMP/fix-commits.txt" --incidents "$DECISIONS_TMP/fix-incidents.txt")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" fix_depth --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 1.3 --description "$DECISIONS_TMP/fix-description.txt" --traceback "$DECISIONS_TMP/fix-traceback.txt" --commits "$DECISIONS_TMP/fix-commits.txt" --incidents "$DECISIONS_TMP/fix-incidents.txt")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 FIX_DEPTH_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -416,8 +417,8 @@ FIX_DEPTH_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 
 **Increment usage counter and decide rendering tier:**
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment fix)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder fix)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment fix)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder fix)
 # TIER ∈ {flashy, dim} — escalation/explicit-flag handled by case logic below
 ```
 
@@ -527,7 +528,7 @@ Lite verdict stands. Proceed to Step 1.4 with the converged hypothesis.
 **A2-J — `fix_depth` outcome back-fill.** If `DECISIONS_MODE_RESOLVED` is `off`, or `FIX_DEPTH_IDS` is empty or `{}` (gate skipped by an explicit flag, `fallback`, no ask), skip this — no outcome call. Otherwise, once the depth path has resolved — ESCALATE evaluated above (lite), or the investigation converged without A2 (verified / full / hotfix count as not escalated) — back-fill in shadow exactly as in enforce:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome fix_depth --ids "$FIX_DEPTH_IDS" --escalated "$ESCALATED"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome fix_depth --ids "$FIX_DEPTH_IDS" --escalated "$ESCALATED"
 ```
 
 `ESCALATED` is `true` when ESCALATE fired, else `false`. The optional `--reverted` word (fix reverted after merge) has no owner inside `/fix` — nothing here passes it (PRD Open Questions); a future post-merge consumer may.
@@ -846,7 +847,7 @@ Save the scope lock to a file that the implementation step reads:
 # Write scope lock for the implementation agents (through the state helper — see
 # "Writing state under `.claude/`")
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/.fix-scope-lock.json" <<'__ARTH_STATE_EOF__'
 {
   "bug": "{description}",
@@ -957,7 +958,7 @@ cd {project_root}
 
 # Save pass/fail counts (through the state helper — see "Writing state under `.claude/`")
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 {
   echo "Baseline captured at $(date)"
   grep -cE "passed|PASSED|ok|OK" /tmp/fix-baseline-backend.txt || true
@@ -1020,11 +1021,11 @@ has a replacement before spawning.
 If `.claude/project-profile.md` exists, read it to determine the platform and pick the right agent.
 Check `AGENT_SUBSTITUTIONS` first — calibrate-created agents take priority over manual detection.
 
-**4.2-J: Arth Decisions lane selector (`spawn_lane`)** — right-sizes the model tier and reasoning effort of THIS implementation spawn; `model-policy.yml` alone gives a one-line null guard and a race-condition fix the same lane. If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the spawn uses `POLICY` exactly as written, no Arth Decisions command runs, no scratch file is written). Also skip it for an agent with no `POLICY` entry (`general-purpose`). Otherwise ask ONE command per implementation agent before spawning it (contract `skills/_lib/decisions-guard.md` §11; question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/implement`):
+**4.2-J: Arth Decisions lane selector (`spawn_lane`)** — right-sizes the model tier and reasoning effort of THIS implementation spawn; `model-policy.yml` alone gives a one-line null guard and a race-condition fix the same lane. If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the spawn uses `POLICY` exactly as written, no Arth Decisions command runs, no scratch file is written). Also skip it for an agent with no `POLICY` entry (`general-purpose`). Otherwise ask ONE command per implementation agent before spawning it (contract `skills/_lib/decisions-guard.md` §11; question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/implement`):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4.2 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/fix-lane-task.md" --files "$(cat "$DECISIONS_TMP/fix-lane-files.json")" --goal "$BUG_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4.2 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/fix-lane-task.md" --files "$(cat "$DECISIONS_TMP/fix-lane-files.json")" --goal "$BUG_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT")
 LANE_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 LANE_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 LANE_RUNG=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^rung=//p')
@@ -1175,7 +1176,7 @@ Only valid result: **FAIL without fix, PASS with fix.**
 **4.4-J: `spawn_lane` outcome back-fill.** If `DECISIONS_MODE_RESOLVED` is `off`, or `LANE_IDS` is empty or `{}` (gate skipped, `pinned`, `fallback`, no ask), skip this — no outcome call. Otherwise, once 4.3 and 4.4 have resolved for that agent, back-fill in shadow exactly as in enforce (the label: did the spawned sub-task succeed first time on the lane it ran with):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
 ```
 
 `LANE_GATES_PASSED` is `true` when 4.4 gave FAIL-without / PASS-with, else `false`; `LANE_REWORK_CYCLES` is the number of failed attempts the agent reported (`0` unless `retried`). **`LANE_FAILURE_CAUSE`** (empty unless `LANE_RESULT` is `retried` / `escalated` / `failed`) separates label noise from lane noise, from what this run already saw: `plan` when the STUCK REPORT named a missing requirement, a wrong root cause or a Behavior Contract the plan got wrong — the lane was not the reason; `implementation` when the agent had everything it needed and still got it wrong; `unknown` when neither is clear. A `plan` cause is EXCLUDED from the lane's label and never reported to the router (the row is annotated and left unlabelled), the same way the router drops an overridden decision — otherwise a plan gap would teach the lane that a perfectly adequate model was too small. **One label set:** when the router rung decided, the same command also reports the label to the router for the recorded router `decision_id` — once, idempotency key `spawn-lane:<Arth Decisions decision id>`: `ok_first_try` → success (+ `gates_passed`), `retried` → success with `rework_cycles`, `escalated` / `failed` → failure, `overridden` when the spawn did not run the router's pick, `evaluation_id` from `.arthai-eval-attempt` when that file exists.
@@ -1333,7 +1334,7 @@ If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's beha
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 git diff > "$DECISIONS_TMP/fix-diff.patch"
 printf '%s\n' "$CAUSATION_CHAIN" > "$DECISIONS_TMP/fix-chain.txt"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" fix_pregate --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4b.1 --diff "$DECISIONS_TMP/fix-diff.patch" --chain "$DECISIONS_TMP/fix-chain.txt")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" fix_pregate --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4b.1 --diff "$DECISIONS_TMP/fix-diff.patch" --chain "$DECISIONS_TMP/fix-chain.txt")
 PREGATE_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 ```
 
@@ -1343,7 +1344,7 @@ PREGATE_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 
 ```bash
 printf '%s\n' "$FIX_REVIEWER_OUTPUT" > "$DECISIONS_TMP/fix-review-output.md"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" fix_review --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4b --review-output "$DECISIONS_TMP/fix-review-output.md")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" fix_review --mode "$DECISIONS_MODE_RESOLVED" --skill fix --step 4b --review-output "$DECISIONS_TMP/fix-review-output.md")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 FIX_REVIEW_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -1354,7 +1355,7 @@ FIX_REVIEW_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 - Outcome — after qa-attacker returns, whenever it ran and `FIX_REVIEW_IDS` is not `{}` (shadow exactly as enforce; nothing to back-fill when it was skipped):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome fix_review --ids "$FIX_REVIEW_IDS" --attacker-found-blocking "$ATTACKER_FOUND_BLOCKING"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome fix_review --ids "$FIX_REVIEW_IDS" --attacker-found-blocking "$ATTACKER_FOUND_BLOCKING"
 ```
 
 `ATTACKER_FOUND_BLOCKING` is `true` when qa-attacker reported at least one HIGH attack that survived 4b.3 cross-examination, else `false`.
@@ -1751,7 +1752,7 @@ follow_up_assignee: @{hotfix_author}
 ```bash
 # Append to .claude/qa-knowledge/bug-patterns.md (through the state helper)
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf '%s\n' "### {date} — {title}" "- Area: {affected_area}" \
   "- Pattern: {root_cause_pattern}" "- Prevention: {test_type}" \
   | python3 -I "$LIB" append "$ROOT/.claude/qa-knowledge/bug-patterns.md"
@@ -1776,8 +1777,7 @@ append above always runs. Run this block at least once, with
 run it again for each other item above that applies. Mark `kg-write ✓` in the
 post-fix checklist only when it ran:
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_WRITE" ] && "$KG_WRITE" "{type}" "{one-line summary}" "fix"
 ```
 

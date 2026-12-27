@@ -10,22 +10,22 @@
 #   default_workflow ∈ { auto | on | off }   (default: auto)
 #
 # Usage:
-#   bash .claude/skills/_lib/workflow-prefs.sh get-default
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh get-default
 #     → prints "auto" | "on" | "off"  (project pref; "auto" if unset/missing)
 #
-#   bash .claude/skills/_lib/workflow-prefs.sh set-default <auto|on|off>
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh set-default <auto|on|off>
 #     → writes default_workflow + set_at; prints the value written
 #       (used by the "Always for this project" answer in the opt-in prompt)
 #
-#   bash .claude/skills/_lib/workflow-prefs.sh filecount
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh filecount
 #     → prints tracked-file count (git ls-files), the scale signal for the
 #       fan-out heuristic (e.g. tech-debt: workflow ON when >= 500). "0" on failure.
 #
-#   bash .claude/skills/_lib/workflow-prefs.sh version-ok
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh version-ok
 #     → prints "yes" | "no" — is `claude --version` >= MIN_CC (2.1.154)?
 #       Fails OPEN to "yes" when the version can't be read (try/catch is the net).
 #
-#   bash .claude/skills/_lib/workflow-prefs.sh disabled-how
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh disabled-how
 #     → prints how workflows are turned off, one of:
 #         none                          — not disabled on disk
 #         env                           — CLAUDE_CODE_DISABLE_WORKFLOWS=1 (can't auto-fix)
@@ -33,7 +33,7 @@
 #       NOTE: plan-level gating (Pro-not-opted-in / Enterprise-off) is invisible
 #       on disk — the calling skill must still wrap the Workflow call in try/catch.
 #
-#   bash .claude/skills/_lib/workflow-prefs.sh enable-in <path>
+#   bash <toolkit root>/skills/_lib/workflow-prefs.sh enable-in <path>
 #     → removes the "disableWorkflows" key from that settings.json (used ONLY
 #       after the user explicitly says "go ahead"). Prints "ok" | "failed".
 #

@@ -622,7 +622,10 @@ def render_html(md_path: Path, output_path: Path | None = None, project_dir: Pat
 </html>
 """
     output_path = output_path or md_path.with_suffix(".html")
-    output_path.write_text(page, encoding="utf-8")
+    # Never through a link a repo planted (hostile-repo pass, #789).
+    fd = os.open(str(output_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(page)
     return output_path
 
 
@@ -649,6 +652,11 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("usage: render-html.py <input.md> [output.html]", file=sys.stderr)
         return 2
+    # A linked input is never rendered: its target (any file of the user's) would
+    # be copied into a page, and the page written beside it (#789).
+    if Path(argv[1]).expanduser().is_symlink():
+        print(f"render-html: refusing a symbolic link: {argv[1]}", file=sys.stderr)
+        return 1
     md_path = Path(argv[1]).expanduser().resolve()
     if not md_path.is_file():
         print(f"render-html: input not found: {md_path}", file=sys.stderr)

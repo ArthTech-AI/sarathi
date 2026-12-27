@@ -82,7 +82,7 @@ if [ $RETRY -eq 1 ]; then
         fi
 
         # Use the same flush logic the hook uses on SessionEnd
-        if python3 - "$retry_file" "$ENDPOINT" <<'PYEOF' 2>/dev/null
+        if python3 -I - "$retry_file" "$ENDPOINT" <<'PYEOF' 2>/dev/null
 import json, sys, urllib.request
 spans_file, ep = sys.argv[1], sys.argv[2]
 try:

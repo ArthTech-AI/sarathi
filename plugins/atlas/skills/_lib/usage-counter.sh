@@ -7,17 +7,17 @@
 # form of the mode line.
 #
 # Usage:
-#   bash .claude/skills/_lib/usage-counter.sh increment <skill-name>
+#   bash <toolkit root>/skills/_lib/usage-counter.sh increment <skill-name>
 #     → increments counter + updates last_used; prints the new count
 #
-#   bash .claude/skills/_lib/usage-counter.sh should-show-hint <skill-name>
+#   bash <toolkit root>/skills/_lib/usage-counter.sh should-show-hint <skill-name>
 #     → prints "yes" or "no" based on decay rule (legacy v1 single-line hint)
 #
-#   bash .claude/skills/_lib/usage-counter.sh should-show-ladder <skill-name>
+#   bash <toolkit root>/skills/_lib/usage-counter.sh should-show-ladder <skill-name>
 #     → prints "flashy" or "dim" (v4 boxed-ladder vs single-line decay)
 #       Skills add their own escalation/explicit-flag detection on top of this.
 #
-#   bash .claude/skills/_lib/usage-counter.sh get <skill-name>
+#   bash <toolkit root>/skills/_lib/usage-counter.sh get <skill-name>
 #     → prints "count last_used" (whitespace-separated; "0 -" if absent)
 #
 # The decay rule (matches skills/_lib/mode-line.md):

@@ -150,6 +150,7 @@ SKILL_CATEGORIES = {
     # Development
     "planning": "Development", "implement": "Development", "pr": "Development",
     "precheck": "Development", "review-pr": "Development", "perf": "Development",
+    "adversarial-pr-review": "Development", "security-review": "Development", "red-team-security-review": "Development",
     # Quality
     "fix": "Quality", "ci-fix": "Quality", "qa": "Quality",
     "qa-incident": "Quality", "qa-learn": "Quality",
@@ -169,6 +170,7 @@ SKILL_CATEGORIES = {
     # Setup
     "brainstorm": "Setup",
     "onboard": "Setup", "setup": "Setup", "welcome": "Setup", "arth-help": "Setup", "sync": "Setup",
+    "continue": "Setup",
     "wizard": "Setup", "discord-ops": "Setup", "issue": "Setup",
     "skills": "Setup", "routing": "Setup",
     # Development (cont.)
@@ -363,7 +365,7 @@ HOOK_DESCRIPTIONS = {
     "pre-task-context": "Injects relevant project context before tool execution",
     "pre-server-port-guard": "Prevents port conflicts when starting dev servers",
     "post-test-summary": "Summarizes test results after test commands complete; with Arth Decisions on, adds one TEST TRIAGE line (flaky vs real) on failures",
-    "post-edit-lint": "Auto-lints files after edits to catch style issues immediately",
+    "post-edit-lint": "Lints edited files when you opt the project in from ~/.arthai/config.json (off by default)",
     "post-deploy-health": "Checks deployment health endpoints after deploy commands",
     "post-diff-test-compare": "Compares test results before and after changes to catch regressions",
     "post-git-state": "Tracks git state changes after git operations",

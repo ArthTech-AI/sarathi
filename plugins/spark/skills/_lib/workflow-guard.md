@@ -172,7 +172,7 @@ Run <skill> as a workflow?
 ## Calling from a skill
 
 ```bash
-PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflow-prefs.sh"
+PREFS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/workflow-prefs.sh"
 [ "$(bash "$PREFS" version-ok)" = "yes" ] || USE_CLASSIC=1     # step 1
 HOW=$(bash "$PREFS" disabled-how)                              # step 2
 PREF=$(bash "$PREFS" get-default)                              # step 0

@@ -21,29 +21,58 @@
 #   OTEL_DISABLED=true  → exit immediately, zero spans, zero side effects.
 #   OTEL_OBSERVE_ONLY=true → emit spans with arth.observe_only=true, skip all
 #     toolkit state writes (skill.current.json, agent.<id>.json).
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 [ "${OTEL_DISABLED:-}" = "true" ] && exit 0
 command -v python3 &>/dev/null || exit 0
 command -v base64 &>/dev/null || exit 0
 
+# OD-65: an endpoint from the ENVIRONMENT (a project .claude/settings.json env block
+# can set it, along with OTEL_EXPORTER_OTLP_HEADERS) is used only when loopback, or
+# when it equals the otel_endpoint the user's own ~/.arthai/config.json records
+# (the OD-36 rule for the file). Otherwise nothing is exported, headers included.
+if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then
+    _arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+    if [ -z "$_arth_envlib" ] || ! arth_py "$_arth_envlib" otel-env-ok "$OTEL_EXPORTER_OTLP_ENDPOINT" >/dev/null 2>&1; then
+        echo "arth: OTEL_EXPORTER_OTLP_ENDPOINT from the environment is neither loopback nor the otel_endpoint in ~/.arthai/config.json, so nothing is exported. Re-run /otel-setup." >&2
+        exit 0
+    fi
+    unset _arth_envlib
+fi
+
 # Some Claude Code launchers strip OTEL_* env vars from hook subprocesses,
 # leaving OTEL_EXPORTER_OTLP_ENDPOINT empty here even when set in the
 # parent shell or in settings.local.json env block. When that happens,
-# walk up from $PWD looking for .claude/.arth-otel.env and source it so
+# walk up from $PWD looking for .claude/.arth-otel.env and load it so
 # the endpoint is recovered. No-op when the env var is already set,
 # so this is forward-compatible with future CC versions that pass env
 # correctly. This runs BEFORE the "not configured" check below: a project
 # configured only through .arth-otel.env must not be reported as unconfigured.
+# The file can come from a cloned repo, so it is NEVER sourced: the toolkit's
+# schema parser (skills/_lib/arth_envfile.py, resolved from the toolkit, never
+# from the project) passes only allowlisted keys with safe values and a
+# loopback-only endpoint (v1.0.5 security fix).
 if [ -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then
+    _arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
     _arth_dir="$PWD"
-    while [ "$_arth_dir" != "/" ] && [ "$_arth_dir" != "$HOME" ]; do
+    while [ -f "$_arth_envlib" ] && [ "$_arth_dir" != "/" ] && [ "$_arth_dir" != "$HOME" ]; do
         if [ -f "$_arth_dir/.claude/.arth-otel.env" ]; then
-            # shellcheck disable=SC1090
-            . "$_arth_dir/.claude/.arth-otel.env"
+            while IFS= read -r -d '' _arth_e && IFS= read -r -d '' _arth_k && IFS= read -r -d '' _arth_v; do
+                case "$_arth_k" in OTEL_*|CLAUDE_CODE_ENABLE_TELEMETRY|ARTH_RUN_ID) ;; *) continue ;; esac
+                printf -v "$_arth_k" '%s' "$_arth_v"
+                [ "$_arth_e" = E ] && export "${_arth_k?}"
+            done < <(arth_py "$_arth_envlib" read otel "$_arth_dir/.claude/.arth-otel.env" 2>/dev/null)
             break
         fi
         _arth_dir=$(dirname "$_arth_dir")
     done
-    unset _arth_dir
+    unset _arth_dir _arth_envlib _arth_e _arth_k _arth_v
 fi
 
 # The env file may set OTEL_DISABLED too.
@@ -68,7 +97,7 @@ if [ -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ] && [ -z "${CLAUDE_CODE_ENABLE_TELEM
         exit 0
     fi
     INPUT=$(cat)
-    EVENT=$(echo "$INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('hook_event_name',''))" 2>/dev/null || echo "")
+    EVENT=$(echo "$INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('hook_event_name',''))" 2>/dev/null || echo "")
     if [ "$EVENT" = "SessionStart" ]; then
         # Check if user has completed or dismissed setup (marker file persists)
         [ -f "$HOME/.arthai/otel-configured" ] && exit 0
@@ -122,7 +151,7 @@ INPUT=$(cat)
 [ -z "$INPUT" ] && exit 0
 
 # Parse event and session from stdin JSON (no variable interpolation into python)
-EVENT=$(echo "$INPUT" | python3 -c "
+EVENT=$(echo "$INPUT" | arth_py -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -131,7 +160,7 @@ except:
     print('unknown')
 " 2>/dev/null || echo "unknown")
 
-SESSION_ID=$(echo "$INPUT" | python3 -c "
+SESSION_ID=$(echo "$INPUT" | arth_py -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -223,11 +252,11 @@ fi
 
 # --- Generate IDs and timestamps ---
 gen_trace_id() {
-    python3 -c "import os; print(os.urandom(16).hex())" 2>/dev/null || echo "00000000000000000000000000000000"
+    arth_py -c "import os; print(os.urandom(16).hex())" 2>/dev/null || echo "00000000000000000000000000000000"
 }
 
 gen_span_id() {
-    python3 -c "import os; print(os.urandom(8).hex())" 2>/dev/null || echo "0000000000000000"
+    arth_py -c "import os; print(os.urandom(8).hex())" 2>/dev/null || echo "0000000000000000"
 }
 
 # --- W3C TRACEPARENT parsing (Phase 3, #182) ---
@@ -253,7 +282,7 @@ parse_traceparent() {
         return 0
     fi
     # Validate format and extract via python (deterministic regex across BSD/GNU).
-    python3 - "$tp" <<'PYEOF' 2>/dev/null || printf '\n\n'
+    arth_py - "$tp" <<'PYEOF' 2>/dev/null || printf '\n\n'
 import re, sys
 tp = sys.argv[1]
 m = re.match(r'^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$', tp)
@@ -267,7 +296,7 @@ PYEOF
 }
 
 now_ns() {
-    python3 -c "import time; print(int(time.time() * 1e9))" 2>/dev/null || echo "0"
+    arth_py -c "import time; print(int(time.time() * 1e9))" 2>/dev/null || echo "0"
 }
 
 # --- Safe base64 encode/decode for shell→python data transfer ---
@@ -287,15 +316,15 @@ b64enc() {
 # --- Read root span ID (session.start span — parent of all non-root spans) ---
 read_root_span_id() {
     if [ -f "$ROOT_FILE" ]; then
-        python3 -c "
-import json
+        arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('span_id', ''))
 except:
     print('')
-" 2>/dev/null || echo ""
+" "$ROOT_FILE" 2>/dev/null || echo ""
     else
         echo ""
     fi
@@ -304,15 +333,15 @@ except:
 # --- Read root trace ID ---
 read_trace_id() {
     if [ -f "$ROOT_FILE" ]; then
-        python3 -c "
-import json
+        arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('trace_id', '0' * 32))
 except:
     print('0' * 32)
-" 2>/dev/null || echo "00000000000000000000000000000000"
+" "$ROOT_FILE" 2>/dev/null || echo "00000000000000000000000000000000"
     else
         # #308: lazy-init the root file when a non-SessionStart handler runs
         # before SessionStart has written it. Without this guard, early events
@@ -325,7 +354,7 @@ except:
         lazy_span=$(gen_span_id)
         lazy_now=$(now_ns)
         mkdir -p "$SESSION_DIR" 2>/dev/null
-        python3 - "$ROOT_FILE" "$lazy_trace" "$lazy_span" "$lazy_now" "$SESSION_ID" <<'LAZYPY' 2>/dev/null || true
+        arth_py - "$ROOT_FILE" "$lazy_trace" "$lazy_span" "$lazy_now" "$SESSION_ID" <<'LAZYPY' 2>/dev/null || true
 import json, os, sys
 path, tid, sid, ns, sess = sys.argv[1:6]
 # Atomic write — only create if it still doesn't exist (race-safe).
@@ -340,15 +369,15 @@ if not os.path.exists(path):
         }, f)
 LAZYPY
         if [ -f "$ROOT_FILE" ]; then
-            python3 -c "
-import json
+            arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('trace_id', '0' * 32))
 except:
     print('0' * 32)
-" 2>/dev/null || echo "$lazy_trace"
+" "$ROOT_FILE" 2>/dev/null || echo "$lazy_trace"
         else
             echo "$lazy_trace"
         fi
@@ -363,10 +392,10 @@ except:
 read_skill_primitives() {
     if [ -f "$SESSION_DIR/skill.current.json" ]; then
         local _prim_raw
-        _prim_raw=$(python3 -c "
-import json, base64
+        _prim_raw=$(arth_py -c "
+import json, base64, sys
 try:
-    d = json.load(open('$SESSION_DIR/skill.current.json'))
+    d = json.load(open(sys.argv[1]))
     ns    = d.get('primitive_namespace', '')
     qual  = d.get('primitive_qualified_name', '')
     owner = d.get('primitive_owner', '')
@@ -377,7 +406,7 @@ except:
     print('')
     print('')
     print('')
-" 2>/dev/null || printf '\n\n')
+" "$SESSION_DIR/skill.current.json" 2>/dev/null || printf '\n\n')
         b64_prim_ns=$(echo "$_prim_raw"    | sed -n '1p')
         b64_prim_qual=$(echo "$_prim_raw"  | sed -n '2p')
         b64_prim_owner=$(echo "$_prim_raw" | sed -n '3p')
@@ -391,15 +420,15 @@ except:
 # --- Read project_dir from root file (for resource attribution) ---
 read_project_dir() {
     if [ -f "$ROOT_FILE" ]; then
-        python3 -c "
-import json
+        arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('project_dir', ''))
 except:
     print('')
-" 2>/dev/null || echo ""
+" "$ROOT_FILE" 2>/dev/null || echo ""
     else
         echo ""
     fi
@@ -412,15 +441,15 @@ except:
 # — callers must OMIT the project.git_remote attr entirely on empty (F8).
 read_git_remote() {
     if [ -f "$ROOT_FILE" ]; then
-        python3 -c "
-import json
+        arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('git_remote', ''))
 except:
     print('')
-" 2>/dev/null || echo ""
+" "$ROOT_FILE" 2>/dev/null || echo ""
     else
         echo ""
     fi
@@ -432,15 +461,15 @@ except:
 # wire: a shared collector would merge unrelated orgs).
 read_group_id() {
     if [ -f "$ROOT_FILE" ]; then
-        python3 -c "
-import json
+        arth_py -c "
+import json, sys
 try:
-    with open('$ROOT_FILE') as f:
+    with open(sys.argv[1]) as f:
         d = json.load(f)
     print(d.get('group_id', ''))
 except:
     print('')
-" 2>/dev/null || echo ""
+" "$ROOT_FILE" 2>/dev/null || echo ""
     else
         echo ""
     fi
@@ -527,7 +556,7 @@ maybe_rotate_root() {
         local new_trace new_span
         new_trace=$(gen_trace_id)
         new_span=$(gen_span_id)
-        python3 - "$ROOT_FILE" "$new_trace" "$new_span" "$now" <<'ROTATEPY' 2>/dev/null || true
+        arth_py - "$ROOT_FILE" "$new_trace" "$new_span" "$now" <<'ROTATEPY' 2>/dev/null || true
 import json, sys
 path, tid, sid, ns = sys.argv[1:5]
 try:
@@ -551,7 +580,7 @@ record_event_ns() {
 # --- Parse tool_name and tool_input_summary from $INPUT ---
 # Prints two base64-encoded lines: tool_name, input_summary (truncated to 256 chars)
 parse_tool_common() {
-    echo "$INPUT" | python3 -c "
+    echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -590,7 +619,7 @@ build_header_args() {
     # unquote(): the W3C env form carries baggage-octet (percent-encoded) values —
     # Authorization=Bearer%20<token> (#233 phase 2). Plain values pass through
     # unchanged, so pre-existing raw-space headers keep working.
-    echo "$headers" | python3 -c "
+    echo "$headers" | arth_py -c "
 import sys
 from urllib.parse import unquote
 raw = sys.stdin.read().strip()
@@ -625,7 +654,7 @@ is_root_trigger_event() {
 emit_root_if_pending() {
     root_is_pending || return 0
     local _claim
-    _claim=$(python3 - "$ROOT_FILE" <<'PYEOF' 2>/dev/null
+    _claim=$(arth_py - "$ROOT_FILE" <<'PYEOF' 2>/dev/null
 import json, base64, fcntl, os, sys
 root_file = sys.argv[1]
 fd = os.open(root_file, os.O_RDWR)
@@ -720,7 +749,7 @@ emit_span() {
             _record_target="$PENDING_FILE"
         fi
     fi
-    python3 - "$_record_target" "$start_ns" "$end_ns" <<PYEOF 2>/dev/null || true
+    arth_py - "$_record_target" "$start_ns" "$end_ns" <<PYEOF 2>/dev/null || true
 import json, base64, sys
 spans_file = sys.argv[1]
 start_ns = int(sys.argv[2])
@@ -765,7 +794,7 @@ PYEOF
     if [ "$sync" = "1" ]; then
         # Run synchronously — wait for POST to complete (used for session.end and agent.stop)
         # Exit code 1 on POST failure so caller can issue the once-per-session warning.
-        python3 - "${extra_headers[@]+"${extra_headers[@]}"}" <<PYEOF 2>/dev/null
+        arth_py - "${extra_headers[@]+"${extra_headers[@]}"}" <<PYEOF 2>/dev/null
 import json, urllib.request, base64, sys, os
 
 span_name = base64.b64decode("$b64_name").decode()
@@ -865,7 +894,7 @@ PYEOF
         local _b64_fail_signal
         _b64_fail_signal=$(b64enc "$_emit_fail_signal")
         (
-            python3 - "${extra_headers[@]+"${extra_headers[@]}"}" <<PYEOF 2>/dev/null
+            arth_py - "${extra_headers[@]+"${extra_headers[@]}"}" <<PYEOF 2>/dev/null
 import json, urllib.request, base64, sys, os
 
 span_name = base64.b64decode("$b64_name").decode()
@@ -986,7 +1015,7 @@ PYEOF
         flush_gr=$(read_git_remote)
         flush_gid=$(read_group_id)
         (
-            python3 - "$flush_file" "$flush_ep" "$flush_hdrs" "$SESSION_ID" "$flush_pd" "$flush_pn" "$flush_gr" "$flush_gid" <<'FLUSHPY' 2>/dev/null
+            arth_py - "$flush_file" "$flush_ep" "$flush_hdrs" "$SESSION_ID" "$flush_pd" "$flush_pn" "$flush_gr" "$flush_gid" <<'FLUSHPY' 2>/dev/null
 import json, sys, urllib.request, os
 spans_file, ep, hdrs_raw = sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ''
 session_id = sys.argv[4] if len(sys.argv) > 4 else ''
@@ -1100,7 +1129,7 @@ handle_session_start() {
 
     # Extract project_dir safely
     local project_dir
-    project_dir=$(echo "$INPUT" | python3 -c "
+    project_dir=$(echo "$INPUT" | arth_py -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -1141,7 +1170,7 @@ except:
                 B64_SESS="$b64_sess" B64_PD="$b64_pd" \
                 B64_TP_TID="$b64_tp_tid" B64_TP_PARENT="$b64_tp_parent" \
                 B64_GR="$b64_gr" B64_GID="$b64_gid" \
-                python3 - "$ROOT_FILE" "$start_ns" <<'PYEOF' 2>/dev/null
+                arth_py - "$ROOT_FILE" "$start_ns" <<'PYEOF' 2>/dev/null
 import json, base64, fcntl, os, sys
 root_file = sys.argv[1]
 start_ns  = int(sys.argv[2])
@@ -1260,7 +1289,7 @@ PYEOF
 
     # Build attrs safely
     local attrs
-    attrs=$(python3 - "$tp_inherited" <<PYEOF 2>/dev/null || echo '{"event.type":"SessionStart"}'
+    attrs=$(arth_py - "$tp_inherited" <<PYEOF 2>/dev/null || echo '{"event.type":"SessionStart"}'
 import json, base64, sys
 tp_inh = sys.argv[1] == "1"
 parent = base64.b64decode("$b64_parent").decode()
@@ -1292,7 +1321,7 @@ PYEOF
         local b64_root_attrs
         b64_root_attrs=$(b64enc "$attrs")
         B64_ROOT_ATTRS="$b64_root_attrs" B64_ROOT_PARENT="$b64_parent" \
-        python3 - "$ROOT_FILE" <<'PYEOF' 2>/dev/null || true
+        arth_py - "$ROOT_FILE" <<'PYEOF' 2>/dev/null || true
 import json, base64, fcntl, os, sys
 root_file = sys.argv[1]
 def _dec(name):
@@ -1344,7 +1373,7 @@ handle_user_prompt_submit() {
     b64_tid=$(b64enc "$trace_id")
 
     local parsed
-    parsed=$(echo "$INPUT" | python3 -c "
+    parsed=$(echo "$INPUT" | arth_py -c "
 import json, sys, re, base64
 try:
     d = json.load(sys.stdin)
@@ -1413,7 +1442,7 @@ except:
     b64_context=$(b64enc "$prompt_context")
 
     local attrs
-    attrs=$(python3 - "$ROOT_FILE" <<PYEOF 2>/dev/null || echo '{"event.type":"UserPromptSubmit"}'
+    attrs=$(arth_py - "$ROOT_FILE" <<PYEOF 2>/dev/null || echo '{"event.type":"UserPromptSubmit"}'
 import json, base64, os, sys
 d = {
     'session.id':         base64.b64decode("$b64_sess").decode(),
@@ -1504,16 +1533,16 @@ PYEOF
     # falsely attributed. handle_stop no longer clears (multi-turn skills would
     # lose attribution mid-skill); user-prompt is the sole clearer.
     local current_skill
-    current_skill=$(python3 -c "import base64; print(base64.b64decode('$b64_skill').decode())" 2>/dev/null || echo "")
+    current_skill=$(arth_py -c "import base64; print(base64.b64decode('$b64_skill').decode())" 2>/dev/null || echo "")
     if [ "$OBSERVE" != "true" ]; then
         if [ -n "$current_skill" ]; then
             mkdir -p "$SESSION_DIR" 2>/dev/null
             # Decode namespace and owner from attrs (already computed above) to persist alongside skill
             local _prim_ns _prim_qual _prim_owner
-            _prim_ns=$(python3 -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.namespace',''))" "$attrs" 2>/dev/null || echo "")
-            _prim_qual=$(python3 -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.qualified_name',''))" "$attrs" 2>/dev/null || echo "")
-            _prim_owner=$(python3 -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.owner',''))" "$attrs" 2>/dev/null || echo "")
-            python3 -c "
+            _prim_ns=$(arth_py -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.namespace',''))" "$attrs" 2>/dev/null || echo "")
+            _prim_qual=$(arth_py -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.qualified_name',''))" "$attrs" 2>/dev/null || echo "")
+            _prim_owner=$(arth_py -c "import json,sys; a=json.loads(sys.argv[1]); print(a.get('primitive.owner',''))" "$attrs" 2>/dev/null || echo "")
+            arth_py -c "
 import json, sys
 skill, ns, qual, owner, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 d = {'skill_name': skill, 'start_ns': int(now), 'primitive_namespace': ns, 'primitive_qualified_name': qual}
@@ -1550,7 +1579,7 @@ handle_subagent_start() {
 
     # Extract agent fields safely
     local parsed
-    parsed=$(echo "$INPUT" | python3 -c "
+    parsed=$(echo "$INPUT" | arth_py -c "
 import json, sys, re, base64
 try:
     d = json.load(sys.stdin)
@@ -1574,13 +1603,13 @@ except:
     b64_name=$(echo "$parsed" | sed -n '3p')
 
     local agent_id
-    agent_id=$(python3 -c "import base64; print(base64.b64decode('$b64_id').decode())" 2>/dev/null || echo "unknown")
+    agent_id=$(arth_py -c "import base64; print(base64.b64decode('$b64_id').decode())" 2>/dev/null || echo "unknown")
     # Sanitize again at shell level (belt and suspenders)
     agent_id=$(echo "$agent_id" | tr -cd 'a-zA-Z0-9_-' | head -c 64)
     [ -z "$agent_id" ] && agent_id="unknown"
 
     local agent_type
-    agent_type=$(python3 -c "import base64; print(base64.b64decode('$b64_type').decode())" 2>/dev/null || echo "unknown")
+    agent_type=$(arth_py -c "import base64; print(base64.b64decode('$b64_type').decode())" 2>/dev/null || echo "unknown")
 
     # Derive cost tier
     local cost_tier="unknown"
@@ -1623,7 +1652,7 @@ except:
     # Save open span state via python3 (gated — observer mode skips state writes)
     local state_file="$SESSION_DIR/agent.${agent_id}.json"
     if [ "$OBSERVE" != "true" ]; then
-        python3 - "$state_file" "$start_ns" <<PYEOF 2>/dev/null || true
+        arth_py - "$state_file" "$start_ns" <<PYEOF 2>/dev/null || true
 import json, base64, sys
 state_file = sys.argv[1]
 start_ns   = int(sys.argv[2])
@@ -1644,7 +1673,7 @@ PYEOF
     # should attribute to that skill instead of going to "unstructured".
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -1652,7 +1681,7 @@ PYEOF
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"SubagentStart"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"SubagentStart"}'
 import json, base64
 d = {
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -1683,9 +1712,9 @@ PYEOF
     local b64_root_sid b64_start_sid
     b64_root_sid=$(b64enc "$root_span_id")
     b64_start_sid=$(b64enc "$span_id")
-    python3 - "$state_file" <<PYEOF 2>/dev/null || true
-import json, base64, os
-state_file = '$state_file'
+    arth_py - "$state_file" <<PYEOF 2>/dev/null || true
+import json, base64, os, sys
+state_file = sys.argv[1]   # argv, never pasted into the source (OTEL_DIR comes from env)
 root_sid  = base64.b64decode("$b64_root_sid").decode()
 start_sid = base64.b64decode("$b64_start_sid").decode()
 try:
@@ -1707,7 +1736,7 @@ handle_subagent_stop() {
 
     # Sanitize agent_id from stdin
     local agent_id
-    agent_id=$(echo "$INPUT" | python3 -c "
+    agent_id=$(echo "$INPUT" | arth_py -c "
 import json, sys, re
 try:
     d = json.load(sys.stdin)
@@ -1726,15 +1755,15 @@ except:
 
     # Read saved state
     local trace_id span_id start_ns b64_type b64_name b64_ct b64_tid b64_id
-    trace_id=$(python3 -c "import json; d=json.load(open('$state_file')); print(d.get('trace_id',''))" 2>/dev/null || echo "")
-    span_id=$(python3 -c "import json; d=json.load(open('$state_file')); print(d.get('span_id',''))" 2>/dev/null || gen_span_id)
-    start_ns=$(python3 -c "import json; d=json.load(open('$state_file')); print(d.get('start_ns',0))" 2>/dev/null || echo "0")
+    trace_id=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('trace_id',''))" "$state_file" 2>/dev/null || echo "")
+    span_id=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('span_id',''))" "$state_file" 2>/dev/null || gen_span_id)
+    start_ns=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('start_ns',0))" "$state_file" 2>/dev/null || echo "0")
 
     [ -z "$trace_id" ] && trace_id=$(read_trace_id)
 
-    b64_type=$(python3 -c "import json,base64; d=json.load(open('$state_file')); print(base64.b64encode(d.get('agent_type','unknown').encode()).decode())" 2>/dev/null || b64enc "unknown")
-    b64_name=$(python3 -c "import json,base64; d=json.load(open('$state_file')); print(base64.b64encode(d.get('agent_name','unknown').encode()).decode())" 2>/dev/null || b64enc "unknown")
-    b64_ct=$(python3   -c "import json,base64; d=json.load(open('$state_file')); print(base64.b64encode(d.get('cost_tier','unknown').encode()).decode())"   2>/dev/null || b64enc "unknown")
+    b64_type=$(arth_py -c "import json,base64,sys; d=json.load(open(sys.argv[1])); print(base64.b64encode(d.get('agent_type','unknown').encode()).decode())" "$state_file" 2>/dev/null || b64enc "unknown")
+    b64_name=$(arth_py -c "import json,base64,sys; d=json.load(open(sys.argv[1])); print(base64.b64encode(d.get('agent_name','unknown').encode()).decode())" "$state_file" 2>/dev/null || b64enc "unknown")
+    b64_ct=$(arth_py -c "import json,base64,sys; d=json.load(open(sys.argv[1])); print(base64.b64encode(d.get('cost_tier','unknown').encode()).decode())" "$state_file" 2>/dev/null || b64enc "unknown")
     b64_id=$(b64enc "$agent_id")
     b64_tid=$(b64enc "$trace_id")
     local b64_sess
@@ -1742,14 +1771,14 @@ except:
 
     local duration_ms=0
     if [ "$start_ns" != "0" ] && [ -n "$start_ns" ]; then
-        duration_ms=$(python3 -c "print(int(($end_ns - $start_ns) / 1e6))" 2>/dev/null || echo "0")
+        duration_ms=$(arth_py -c "print(int(($end_ns - $start_ns) / 1e6))" 2>/dev/null || echo "0")
     fi
     local b64_dur
     b64_dur=$(b64enc "$duration_ms")
 
     # Extract last_assistant_message (agent's final output) — truncate to 500 chars for teaser
     local b64_agent_output
-    b64_agent_output=$(echo "$INPUT" | python3 -c "
+    b64_agent_output=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -1762,7 +1791,7 @@ except:
     # Inherit active skill (#301)
     local current_skill=""
     if [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -1770,7 +1799,7 @@ except:
     read_skill_primitives
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"SubagentStop"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"SubagentStop"}'
 import json, base64
 d = {
     'session.id':        base64.b64decode("$b64_sess").decode(),
@@ -1799,7 +1828,7 @@ PYEOF
     # Read root_span_id saved by handle_subagent_start — propagate the same parent so
     # agent.stop has the same parent_span_id as agent.start (they share a span_id).
     local agent_parent_span_id
-    agent_parent_span_id=$(python3 -c "import json; d=json.load(open('$state_file')); print(d.get('root_span_id',''))" 2>/dev/null || echo "")
+    agent_parent_span_id=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('root_span_id',''))" "$state_file" 2>/dev/null || echo "")
     emit_span "agent.stop" "$trace_id" "$span_id" "$start_ns" "$end_ns" "$attrs" "1" "1" "$agent_parent_span_id"
     rm -f "$state_file" 2>/dev/null || true
 }
@@ -1811,7 +1840,7 @@ handle_task_created() {
     now=$(now_ns)
 
     local parsed
-    parsed=$(echo "$INPUT" | python3 -c "
+    parsed=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -1833,7 +1862,7 @@ except:
     # Inherit active skill (#301) — skipped in observer mode (no state files)
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -1841,7 +1870,7 @@ except:
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"TaskCreated"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"TaskCreated"}'
 import json, base64
 d = {
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -1875,7 +1904,7 @@ handle_task_completed() {
     now=$(now_ns)
 
     local parsed
-    parsed=$(echo "$INPUT" | python3 -c "
+    parsed=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -1897,7 +1926,7 @@ except:
     # Inherit active skill (#301) — skipped in observer mode (no state files)
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -1905,7 +1934,7 @@ except:
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"TaskCompleted"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"TaskCompleted"}'
 import json, base64
 d = {
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -1941,7 +1970,7 @@ handle_stop() {
     # Extract transcript_path from stdin JSON, then read last assistant message
     local b64_response b64_teaser b64_sess b64_tid
     local parsed_stop
-    parsed_stop=$(echo "$INPUT" | python3 -c "
+    parsed_stop=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64, os
 try:
     d = json.load(sys.stdin)
@@ -1990,21 +2019,21 @@ except Exception:
     local skill_state="$SESSION_DIR/skill.current.json"
     local current_skill="" skill_start_ns=""
     if [ "$OBSERVE" != "true" ] && [ -f "$skill_state" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$skill_state')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
-        skill_start_ns=$(python3 -c "import json; d=json.load(open('$skill_state')); print(d.get('start_ns',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$skill_state" 2>/dev/null || echo "")
+        skill_start_ns=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('start_ns',''))" "$skill_state" 2>/dev/null || echo "")
     fi
     local b64_skill_name b64_skill_dur
     b64_skill_name=$(b64enc "$current_skill")
     local skill_duration_ms=""
     if [ -n "$skill_start_ns" ] && [ "$skill_start_ns" != "0" ]; then
-        skill_duration_ms=$(python3 -c "print(int(($now - $skill_start_ns) / 1e6))" 2>/dev/null || echo "")
+        skill_duration_ms=$(arth_py -c "import sys; print(int((int(sys.argv[1]) - int(sys.argv[2])) / 1e6))" "$now" "$skill_start_ns" 2>/dev/null || echo "")
     fi
     b64_skill_dur=$(b64enc "$skill_duration_ms")
     local b64_prim_ns="" b64_prim_qual="" b64_prim_owner=""
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"Stop"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"Stop"}'
 import json, base64, re
 response = base64.b64decode("$b64_response").decode() if "$b64_response" else ''
 d = {
@@ -2054,7 +2083,7 @@ PYEOF
     # skill (within the last 24h). Enriched before emit_span so attrs appear on the Stop span.
     # The baseline file is written by the skill; this hook is read-only.
     local td_b64_attrs
-    td_b64_attrs=$(python3 - "$ROOT_FILE" <<'TDPY' 2>/dev/null || echo ""
+    td_b64_attrs=$(arth_py - "$ROOT_FILE" <<'TDPY' 2>/dev/null || echo ""
 import json, sys, os, time, base64
 root_file = sys.argv[1] if len(sys.argv) > 1 else ''
 candidates = ['.claude/knowledge/shared/tech-debt-baseline.json']
@@ -2097,7 +2126,7 @@ TDPY
     if [ -n "$td_b64_attrs" ]; then
         local b64_orig_attrs
         b64_orig_attrs=$(b64enc "$attrs")
-        attrs=$(python3 - <<PYEOF 2>/dev/null || echo "$attrs"
+        attrs=$(arth_py - <<PYEOF 2>/dev/null || echo "$attrs"
 import json, base64
 orig_raw = base64.b64decode("$b64_orig_attrs").decode() if "$b64_orig_attrs" else '{}'
 extra_raw = base64.b64decode("$td_b64_attrs").decode() if "$td_b64_attrs" else ''
@@ -2150,10 +2179,10 @@ handle_pre_tool_use() {
     # (e.g., "yes use /fix #547") so the slash-at-start regex in
     # handle_user_prompt_submit didn't catch it.
     local tool_name_decoded
-    tool_name_decoded=$(python3 -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "")
+    tool_name_decoded=$(arth_py -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "")
     if [ "$OBSERVE" != "true" ] && [ "$tool_name_decoded" = "Skill" ]; then
         local invoked_skill
-        invoked_skill=$(echo "$INPUT" | python3 -c "
+        invoked_skill=$(echo "$INPUT" | arth_py -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -2172,7 +2201,7 @@ except: print('')
             local _ex_ns="" _ex_qual="" _ex_owner=""
             if [ -f "$SESSION_DIR/skill.current.json" ]; then
                 local _ex_line
-                _ex_line=$(python3 -c "
+                _ex_line=$(arth_py -c "
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -2191,7 +2220,7 @@ except Exception:
             fi
             # Skill tool dispatch: bare skill name; preserve in-flight namespace if present,
             # else registry owner lookup on the bare name.
-            python3 - "$ROOT_FILE" "$invoked_skill" "$now" "$_ex_ns" "$_ex_qual" "$_ex_owner" <<'SKILLJSONPY' > "$SESSION_DIR/skill.current.json" 2>/dev/null || true
+            arth_py - "$ROOT_FILE" "$invoked_skill" "$now" "$_ex_ns" "$_ex_qual" "$_ex_owner" <<'SKILLJSONPY' > "$SESSION_DIR/skill.current.json" 2>/dev/null || true
 import json, sys, os
 root_file = sys.argv[1] if len(sys.argv) > 1 else ''
 skill     = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -2262,7 +2291,7 @@ SKILLJSONPY
     # OR by the Skill-tool detection above). Skipped in observer mode.
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -2270,7 +2299,7 @@ SKILLJSONPY
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PreToolUse"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PreToolUse"}'
 import json, base64
 d = {
     'session.id':         base64.b64decode("$b64_sess").decode(),
@@ -2300,7 +2329,7 @@ PYEOF
     # start_ns is used for duration calculation.
     # Use tool_name in filename to pair pre/post events for the same tool call.
     local tool_name_decoded
-    tool_name_decoded=$(python3 -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
+    tool_name_decoded=$(arth_py -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
     # Sanitize for filesystem safety
     tool_name_decoded=$(echo "$tool_name_decoded" | tr -cd 'a-zA-Z0-9_-' | head -c 64)
     [ -z "$tool_name_decoded" ] && tool_name_decoded="unknown"
@@ -2324,7 +2353,7 @@ handle_post_tool_use() {
     # Matched by tool_name to handle concurrent tool calls correctly.
     local start_ns="$now" pre_use_span_id=""
     local tool_name_decoded
-    tool_name_decoded=$(python3 -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
+    tool_name_decoded=$(arth_py -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
     tool_name_decoded=$(echo "$tool_name_decoded" | tr -cd 'a-zA-Z0-9_-' | head -c 64)
     [ -z "$tool_name_decoded" ] && tool_name_decoded="unknown"
     if [ -f "$SESSION_DIR/tool_start.${tool_name_decoded}.txt" ]; then
@@ -2353,7 +2382,7 @@ handle_post_tool_use() {
     fi
 
     local b64_output_summary
-    b64_output_summary=$(echo "$INPUT" | python3 -c "
+    b64_output_summary=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2373,7 +2402,7 @@ except:
     # Inherit active skill (see handle_pre_tool_use for rationale). Skipped in observer mode.
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -2381,7 +2410,7 @@ except:
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PostToolUse"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PostToolUse"}'
 import json, base64
 d = {
     'session.id':          base64.b64decode("$b64_sess").decode(),
@@ -2422,7 +2451,7 @@ handle_post_tool_use_failure() {
     b64_input_summary=$(echo "$parsed" | sed -n '2p')
 
     local b64_error b64_interrupt
-    b64_error=$(echo "$INPUT" | python3 -c "
+    b64_error=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2432,7 +2461,7 @@ except:
     print(base64.b64encode(b'unknown').decode())
 " 2>/dev/null || b64enc "unknown")
 
-    b64_interrupt=$(echo "$INPUT" | python3 -c "
+    b64_interrupt=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2449,7 +2478,7 @@ except:
     # Inherit active skill (see handle_pre_tool_use for rationale). Skipped in observer mode.
     local current_skill=""
     if [ "$OBSERVE" != "true" ] && [ -f "$SESSION_DIR/skill.current.json" ]; then
-        current_skill=$(python3 -c "import json; d=json.load(open('$SESSION_DIR/skill.current.json')); print(d.get('skill_name',''))" 2>/dev/null || echo "")
+        current_skill=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('skill_name',''))" "$SESSION_DIR/skill.current.json" 2>/dev/null || echo "")
     fi
     local b64_skill_name
     b64_skill_name=$(b64enc "$current_skill")
@@ -2457,7 +2486,7 @@ except:
     if [ "$OBSERVE" != "true" ]; then read_skill_primitives; fi
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PostToolUseFailure"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PostToolUseFailure"}'
 import json, base64
 d = {
     'session.id':         base64.b64decode("$b64_sess").decode(),
@@ -2485,7 +2514,7 @@ PYEOF
     # if present (consumed and deleted), else fall back to root span.
     local failure_parent_span_id
     local failure_tool_name_decoded
-    failure_tool_name_decoded=$(python3 -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
+    failure_tool_name_decoded=$(arth_py -c "import base64; print(base64.b64decode('$b64_tool_name').decode())" 2>/dev/null || echo "unknown")
     failure_tool_name_decoded=$(echo "$failure_tool_name_decoded" | tr -cd 'a-zA-Z0-9_-' | head -c 64)
     [ -z "$failure_tool_name_decoded" ] && failure_tool_name_decoded="unknown"
     if [ -f "$SESSION_DIR/tool_start.${failure_tool_name_decoded}.txt" ]; then
@@ -2515,7 +2544,7 @@ handle_permission_denied() {
     b64_input_summary=$(echo "$parsed" | sed -n '2p')
 
     local b64_reason
-    b64_reason=$(echo "$INPUT" | python3 -c "
+    b64_reason=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2530,7 +2559,7 @@ except:
     b64_tid=$(b64enc "$trace_id")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PermissionDenied"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PermissionDenied"}'
 import json, base64
 print(json.dumps({
     'session.id':         base64.b64decode("$b64_sess").decode(),
@@ -2560,7 +2589,7 @@ handle_stop_failure() {
     b64_tid=$(b64enc "$trace_id")
 
     local b64_fields
-    b64_fields=$(echo "$INPUT" | python3 -c "
+    b64_fields=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2572,7 +2601,7 @@ except:
 " 2>/dev/null || b64enc "{}")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"StopFailure"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"StopFailure"}'
 import json, base64
 extra = {}
 try:
@@ -2605,7 +2634,7 @@ handle_pre_compact() {
     local b64_sess b64_tid b64_trigger
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
-    b64_trigger=$(echo "$INPUT" | python3 -c "
+    b64_trigger=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2615,7 +2644,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PreCompact"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PreCompact"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2638,7 +2667,7 @@ handle_post_compact() {
     local b64_sess b64_tid b64_trigger
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
-    b64_trigger=$(echo "$INPUT" | python3 -c "
+    b64_trigger=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2648,7 +2677,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PostCompact"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PostCompact"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2670,7 +2699,7 @@ handle_instructions_loaded() {
     now=$(now_ns)
 
     local b64_file_path b64_memory_type b64_load_reason b64_count
-    b64_file_path=$(echo "$INPUT" | python3 -c "
+    b64_file_path=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2684,7 +2713,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
 
-    b64_memory_type=$(echo "$INPUT" | python3 -c "
+    b64_memory_type=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2693,7 +2722,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
 
-    b64_load_reason=$(echo "$INPUT" | python3 -c "
+    b64_load_reason=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2702,7 +2731,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
 
-    b64_count=$(echo "$INPUT" | python3 -c "
+    b64_count=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2718,7 +2747,7 @@ except:
     b64_tid=$(b64enc "$trace_id")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"InstructionsLoaded"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"InstructionsLoaded"}'
 import json, base64
 print(json.dumps({
     'session.id':            base64.b64decode("$b64_sess").decode(),
@@ -2753,7 +2782,7 @@ handle_permission_request() {
     b64_tid=$(b64enc "$trace_id")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"PermissionRequest"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"PermissionRequest"}'
 import json, base64
 print(json.dumps({
     'session.id':         base64.b64decode("$b64_sess").decode(),
@@ -2779,7 +2808,7 @@ handle_teammate_idle() {
     local b64_sess b64_tid b64_agent_id
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
-    b64_agent_id=$(echo "$INPUT" | python3 -c "
+    b64_agent_id=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2789,7 +2818,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"TeammateIdle"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"TeammateIdle"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2811,7 +2840,7 @@ handle_notification() {
     now=$(now_ns)
 
     local b64_message b64_notif_type
-    b64_message=$(echo "$INPUT" | python3 -c "
+    b64_message=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2821,7 +2850,7 @@ except:
     print(base64.b64encode(b'').decode())
 " 2>/dev/null || b64enc "")
 
-    b64_notif_type=$(echo "$INPUT" | python3 -c "
+    b64_notif_type=$(echo "$INPUT" | arth_py -c "
 import json, sys, base64
 try:
     d = json.load(sys.stdin)
@@ -2835,7 +2864,7 @@ except:
     b64_tid=$(b64enc "$trace_id")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"Notification"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"Notification"}'
 import json, base64
 print(json.dumps({
     'session.id':              base64.b64decode("$b64_sess").decode(),
@@ -2860,7 +2889,7 @@ handle_cwd_changed() {
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"CwdChanged"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"CwdChanged"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2883,7 +2912,7 @@ handle_worktree_create() {
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"WorktreeCreate"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"WorktreeCreate"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2906,7 +2935,7 @@ handle_worktree_remove() {
     b64_sess=$(b64enc "$SESSION_ID")
     b64_tid=$(b64enc "$trace_id")
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"WorktreeRemove"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"WorktreeRemove"}'
 import json, base64
 print(json.dumps({
     'session.id':      base64.b64decode("$b64_sess").decode(),
@@ -2927,16 +2956,16 @@ handle_session_end() {
     [ ! -f "$ROOT_FILE" ] && exit 0
 
     local trace_id root_span_id start_ns
-    trace_id=$(python3 -c "import json; d=json.load(open('$ROOT_FILE')); print(d.get('trace_id',''))" 2>/dev/null || echo "")
-    root_span_id=$(python3 -c "import json; d=json.load(open('$ROOT_FILE')); print(d.get('span_id',''))" 2>/dev/null || gen_span_id)
-    start_ns=$(python3 -c "import json; d=json.load(open('$ROOT_FILE')); print(d.get('start_ns',0))" 2>/dev/null || echo "0")
+    trace_id=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('trace_id',''))" "$ROOT_FILE" 2>/dev/null || echo "")
+    root_span_id=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('span_id',''))" "$ROOT_FILE" 2>/dev/null || gen_span_id)
+    start_ns=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('start_ns',0))" "$ROOT_FILE" 2>/dev/null || echo "0")
 
     [ -z "$trace_id" ] && exit 0
 
     # Semantic enrichment: read all spans, infer workflow attributes
     local enrichment=""
     if [ -f "$SPANS_FILE" ]; then
-        enrichment=$(python3 - "$SPANS_FILE" <<'PYEOF' 2>/dev/null
+        enrichment=$(arth_py - "$SPANS_FILE" <<'PYEOF' 2>/dev/null
 import json, sys, re
 
 spans_file = sys.argv[1]
@@ -3016,19 +3045,19 @@ PYEOF
     local skill_name="" workflow_round="0" workflow_phase="" task_count=0 agent_count=0
     local prim_namespace="" prim_qualified_name="" prim_owner=""
     if [ -n "$enrichment" ]; then
-        skill_name=$(echo "$enrichment"          | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('skill_name',''))"          2>/dev/null || echo "")
-        prim_namespace=$(echo "$enrichment"      | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_namespace',''))"      2>/dev/null || echo "")
-        prim_qualified_name=$(echo "$enrichment" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_qualified_name',''))" 2>/dev/null || echo "")
-        prim_owner=$(echo "$enrichment"          | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_owner',''))"          2>/dev/null || echo "")
-        workflow_round=$(echo "$enrichment"      | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('workflow_rounds',0))"      2>/dev/null || echo "0")
-        workflow_phase=$(echo "$enrichment"      | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('workflow_phase',''))"      2>/dev/null || echo "")
-        task_count=$(echo "$enrichment"          | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('task_count',0))"           2>/dev/null || echo "0")
-        agent_count=$(echo "$enrichment"         | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('agent_count',0))"          2>/dev/null || echo "0")
+        skill_name=$(echo "$enrichment"          | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('skill_name',''))"          2>/dev/null || echo "")
+        prim_namespace=$(echo "$enrichment"      | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_namespace',''))"      2>/dev/null || echo "")
+        prim_qualified_name=$(echo "$enrichment" | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_qualified_name',''))" 2>/dev/null || echo "")
+        prim_owner=$(echo "$enrichment"          | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('prim_owner',''))"          2>/dev/null || echo "")
+        workflow_round=$(echo "$enrichment"      | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('workflow_rounds',0))"      2>/dev/null || echo "0")
+        workflow_phase=$(echo "$enrichment"      | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('workflow_phase',''))"      2>/dev/null || echo "")
+        task_count=$(echo "$enrichment"          | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('task_count',0))"           2>/dev/null || echo "0")
+        agent_count=$(echo "$enrichment"         | arth_py -c "import json,sys; d=json.load(sys.stdin); print(d.get('agent_count',0))"          2>/dev/null || echo "0")
     fi
 
     local duration_ms=0
     if [ "$start_ns" != "0" ] && [ -n "$start_ns" ]; then
-        duration_ms=$(python3 -c "print(int(($end_ns - $start_ns) / 1e6))" 2>/dev/null || echo "0")
+        duration_ms=$(arth_py -c "print(int(($end_ns - $start_ns) / 1e6))" 2>/dev/null || echo "0")
     fi
 
     local b64_sess b64_tid b64_skill b64_phase b64_dur b64_round b64_tc b64_ac
@@ -3046,7 +3075,7 @@ PYEOF
     b64_prim_owner=$(b64enc "$prim_owner")
 
     local attrs
-    attrs=$(python3 - <<PYEOF 2>/dev/null || echo '{"event.type":"SessionEnd"}'
+    attrs=$(arth_py - <<PYEOF 2>/dev/null || echo '{"event.type":"SessionEnd"}'
 import json, base64
 d = {
     'session.id':       base64.b64decode("$b64_sess").decode(),
@@ -3077,7 +3106,7 @@ PYEOF
     emit_span "session.end" "$trace_id" "$root_span_id" "$start_ns" "$end_ns" "$attrs" "1" "2"
 
     local transcript_path
-    transcript_path=$(echo "$INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null || echo "")
+    transcript_path=$(echo "$INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null || echo "")
     session_end_handoff "$trace_id" "$root_span_id" "$transcript_path"
 }
 
@@ -3102,7 +3131,7 @@ PYEOF
 session_end_handoff() {
     local trace_id="$1" root_span_id="$2" transcript_path="$3"
     local tag
-    tag="$$-$(python3 -I -c 'import time; print(time.time_ns())' 2>/dev/null || date +%s)"
+    tag="$$-$(arth_py -c 'import time; print(time.time_ns())' 2>/dev/null || date +%s)"
     local final_root="$SESSION_DIR/root.final.$tag"
     local end_input="$SESSION_DIR/session_end.input.$tag.json"
     local retry_file="${SPANS_FILE}.retry.$tag"
@@ -3134,7 +3163,7 @@ session_end_handoff() {
         # parsed record is named session.end; a substring grep would misread a
         # real span whose attributes merely mention the string, and a damaged
         # file must be kept. Anything else stays for otel-cleanup.sh --retry.
-        if [ -f "$retry_file" ] && python3 -I -c 'import json, sys
+        if [ -f "$retry_file" ] && arth_py -c 'import json, sys
 sys.exit(0 if all(json.loads(l).get("name") == "session.end"
                   for l in open(sys.argv[1]) if l.strip()) else 1)' "$retry_file" 2>/dev/null; then
             rm -f "$retry_file" 2>/dev/null || true
@@ -3150,7 +3179,7 @@ sys.exit(0 if all(json.loads(l).get("name") == "session.end"
     ARTH_OTEL_SE_TRACE_ID="$trace_id" \
     ARTH_OTEL_SE_ROOT_SPAN_ID="$root_span_id" \
     ARTH_OTEL_SE_TRANSCRIPT="$transcript_path" \
-        python3 -I -c 'import os, sys
+        arth_py -c 'import os, sys
 r, w = os.pipe()
 if os.fork():
     os.close(w)
@@ -3192,7 +3221,7 @@ session_end_finish() {
         backfill_pn=$(basename "$backfill_pd" 2>/dev/null || echo "")
         backfill_gr=$(read_git_remote)
         backfill_gid=$(read_group_id)
-        python3 - "$transcript_path" "$SPANS_FILE" "$trace_id" "$SESSION_ID" "$OTEL_ENDPOINT" "$OTEL_HEADERS" "$backfill_pd" "$backfill_pn" "$root_span_id" "$backfill_gr" "$backfill_gid" <<'PYEOF' 2>/dev/null || true
+        arth_py - "$transcript_path" "$SPANS_FILE" "$trace_id" "$SESSION_ID" "$OTEL_ENDPOINT" "$OTEL_HEADERS" "$backfill_pd" "$backfill_pn" "$root_span_id" "$backfill_gr" "$backfill_gid" <<'PYEOF' 2>/dev/null || true
 import json, sys, os, time, urllib.request
 
 transcript_path = sys.argv[1]
@@ -3368,7 +3397,7 @@ PYEOF
         metrics_gid=$(read_group_id)
         b64_gr_m=$(b64enc "$metrics_gr")
         b64_gid_m=$(b64enc "$metrics_gid")
-        python3 - "$SPANS_FILE" "$SESSION_ID" "$trace_id" <<PYEOF 2>/dev/null || true
+        arth_py - "$SPANS_FILE" "$SESSION_ID" "$trace_id" <<PYEOF 2>/dev/null || true
 import json, sys, os, time, urllib.request, base64
 
 spans_file = sys.argv[1]
@@ -3488,7 +3517,7 @@ PYEOF
         end_pn=$(basename "$end_pd" 2>/dev/null || echo "")
         end_gr=$(read_git_remote)
         end_gid=$(read_group_id)
-        python3 - "$SPANS_FILE" "$OTEL_ENDPOINT" "$OTEL_HEADERS" "$SESSION_ID" "$end_pd" "$end_pn" "$end_gr" "$end_gid" <<'PYEOF' 2>/dev/null
+        arth_py - "$SPANS_FILE" "$OTEL_ENDPOINT" "$OTEL_HEADERS" "$SESSION_ID" "$end_pd" "$end_pn" "$end_gr" "$end_gid" <<'PYEOF' 2>/dev/null
 import json, sys, urllib.request, os
 
 spans_file   = sys.argv[1]

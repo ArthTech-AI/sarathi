@@ -16,10 +16,8 @@ and has no Central posture. Every edition check below uses:
 
 ```bash
 STATE_SH=""
-for c in "${CLAUDE_PLUGIN_ROOT}/commands/arth-setup-state.sh" \
-         "${CLAUDE_PLUGIN_ROOT}/skills/arth-setup/arth-setup-state.sh" \
-         "$HOME/.claude-agents/skills/arth-setup/arth-setup-state.sh" \
-         "$(git rev-parse --show-toplevel 2>/dev/null)/skills/arth-setup/arth-setup-state.sh"; do
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/arth-setup-state.sh" \
+         "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/arth-setup/arth-setup-state.sh"; do
   [ -f "$c" ] && { STATE_SH="$c"; break; }
 done
 EDITION=$([ -n "$STATE_SH" ] && bash "$STATE_SH" edition || echo open)   # open | pro
@@ -106,8 +104,7 @@ INTEL_HEALTH=${INTEL_LINE%% *}
 INTEL_ENV=$([ -f "$REPO_ROOT/.claude/.arth-otel.env" ] && echo present || echo absent)
 
 # decisions — env file + the wrapper's resolved mode (off | shadow | enforce; exit 0 always)
-DECISIONS_LIB="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$HOME/.claude-agents}")/skills/_lib/decisions.sh"
-[ -f "$DECISIONS_LIB" ] || DECISIONS_LIB="$REPO_ROOT/skills/_lib/decisions.sh"
+DECISIONS_LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh"
 DECISIONS_ENV=$([ -f "$REPO_ROOT/.claude/.arth-decisions.env" ] || [ -f "$REPO_ROOT/.claude/.arth-jev.env" ] && echo present || echo absent)   # legacy alias
 DECISIONS_MODE_NOW=$([ -f "$DECISIONS_LIB" ] && bash "$DECISIONS_LIB" status 2>/dev/null || echo off)   # local ladder resolution, no network, exit 0 always
 
@@ -272,8 +269,8 @@ edition).
    key already exists (direct `TYPESAFE_API_KEY`; Cloudflare pair as outage
    fallback; Vercel only when keyed). A missing key is entered **in the
    user's own terminal**: the skill prints
-   `bash ~/.claude-agents/scripts/arth-keys.sh set TYPESAFE_API_KEY` (or the
-   `$CLAUDE_PLUGIN_ROOT/scripts/` form), asks one *Done / Skip for now*
+   `bash "$KEYS_SH" set TYPESAFE_API_KEY` (`$KEYS_SH` under the one resolved
+   toolkit root, OD-60), asks one *Done / Skip for now*
    question, detects the key by name in `~/.arthai/.env` (600) and probes it
    (one `decisions.sh ask` against a fixture question, silent on success, one line
    on failure) — the value never passes through the chat. It then asks
@@ -346,7 +343,7 @@ fi
 PX="$HOME/.arthai/proxy/active.json"
 if [ -f "$PX" ] && grep -qF "\"project\": \"$(cd "$REPO_ROOT" && pwd -P)\"" "$PX"; then
   px_port=$(grep -E '^  "port": ' "$PX" | tr -dc '0-9'); px_prov=$(grep -E '^  "provider": ' "$PX" | sed -E 's/.*: "//; s/",?$//')
-  px_sh=$(grep -E '^  "script": ' "$PX" | sed -E 's/.*: "//; s/",?$//'); [ -f "$px_sh" ] || px_sh="$HOME/.claude-agents/scripts/arth-proxy.sh"
+  px_sh=$(grep -E '^  "script": ' "$PX" | sed -E 's/.*: "//; s/",?$//'); [ -f "$px_sh" ] || px_sh="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/arth-proxy.sh"
   px=$(curl -fsS --max-time 1 "http://127.0.0.1:${px_port:-4000}/health/line?provider=$px_prov" 2>/dev/null || echo down)
   case "$px" in
     ok)      echo "models: proxy ✓ ($px_prov)" ;;
@@ -615,8 +612,9 @@ re-asking; absent, the behavior is exactly today's.
 
 ```bash
 cfg="$HOME/.arthai/config.json"; mkdir -p "$HOME/.arthai"; [ -f "$cfg" ] || echo '{}' > "$cfg"
-if command -v jq >/dev/null 2>&1; then tmp="$(mktemp)" && jq '.posture="central"' "$cfg" > "$tmp" && mv "$tmp" "$cfg"; fi
-# `posture` is additive and read by nothing shipped today; `mode` (the memory tier) is never touched.
+if command -v jq >/dev/null 2>&1; then tmp="$(mktemp)" && jq --arg e "${ARTH_INGEST_URL%/}" '.posture="central" | .otel_endpoint=$e' "$cfg" > "$tmp" && mv "$tmp" "$cfg"; fi
+# `posture` + `otel_endpoint` are what the toolkit hook checks before it honours the
+# remote endpoint in .claude/.arth-otel.env (OD-18/OD-36); `mode` (the memory tier) is never touched.
 ```
 
 ### 4f: Models (from the stack answer)
@@ -731,10 +729,8 @@ The mechanical parts run through `arth-uninstall.sh` next to this skill:
 
 ```bash
 UNINST=""
-for c in "${CLAUDE_PLUGIN_ROOT}/commands/arth-uninstall.sh" \
-         "${CLAUDE_PLUGIN_ROOT}/skills/arth-setup/arth-uninstall.sh" \
-         "$HOME/.claude-agents/skills/arth-setup/arth-uninstall.sh" \
-         "$REPO_ROOT/skills/arth-setup/arth-uninstall.sh"; do
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/arth-uninstall.sh" \
+         "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/arth-setup/arth-uninstall.sh"; do
   [ -f "$c" ] && { UNINST="$c"; break; }
 done
 ```
@@ -869,9 +865,7 @@ answers above, Step 3d's write, then the built-in parts:
 ```bash
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 mkdir -p "$REPO_ROOT/.claude/knowledge/shared"
-KG=""; for c in "$REPO_ROOT/.claude/skills/knowledge-graph/kg-ingest.sh" \
-    "${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-ingest.sh" \
-    "$HOME/.claude-agents/skills/knowledge-graph/kg-ingest.sh"; do [ -f "$c" ] && { KG="$c"; break; }; done
+KG="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-ingest.sh"; [ -f "$KG" ] || KG=""
 [ -n "$KG" ] && (cd "$REPO_ROOT" && bash "$KG" >/dev/null 2>&1) || true
 ```
 

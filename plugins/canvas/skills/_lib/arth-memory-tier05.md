@@ -12,11 +12,11 @@ Context` blocks above Tier 1).
 **Rung 1 — `mcp__arth-memory__compile_context` (only when configured + healthy)**
 
 Attempted **only** when both bash gates pass:
-- `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status` prints `configured`
+- `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status` prints `configured`
 - `.claude/.arth-memory.env` has `ARTH_MEMORY_HEALTH=ok`
 
 Call args:
-- `scope_key` — from `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key` (owner/repo)
+- `scope_key` — from `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key` (owner/repo)
 - `task` — the same 3–5 keywords the skill already extracts for its kg-query
   call below; do not derive a second keyword set
 - `budget: 2000`

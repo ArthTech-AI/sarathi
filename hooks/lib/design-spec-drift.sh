@@ -71,7 +71,7 @@ compute_prd_body_hash() {
     fi
 
     local _hash
-    _hash=$(python3 -c "
+    _hash=$(python3 -I -c "
 import re, hashlib, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -128,7 +128,7 @@ compare_prd_hash() {
     cat "$design_path" > "$_tmp_design" 2>/dev/null
 
     local recorded_hash
-    recorded_hash=$(python3 -c "
+    recorded_hash=$(python3 -I -c "
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()

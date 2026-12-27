@@ -18,7 +18,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -52,8 +52,7 @@ Read in this order (context-loading.md tiered protocol):
 
 **Tier 0.5 — Knowledge Graph (fast, ranked):**
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     kg_result=$("$KG_SCRIPT" "commit convention PR process" --top 5 --threshold 0.3 2>/dev/null)
     # Surfaces: commit style conventions, past PR patterns
@@ -161,7 +160,7 @@ This skill orchestrates the full pre-merge workflow: QA checks, PR creation, and
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -173,8 +172,8 @@ Before any work, increment usage and print the mode line per
 modes — full and skip-qa — no overflow needed).
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment pr)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder pr)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment pr)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder pr)
 ```
 
 **Case 1 — User passed `--skip-qa`** (typically from /fix or /implement):
@@ -356,9 +355,9 @@ Gated identically to the Tier 0.5 blocks elsewhere in the toolkit (each line bel
 is one trivial command — a compound block trips the Bash guard):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip this step entirely
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip this step entirely
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip this step entirely
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the constraint_check scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the constraint_check scope_key arg
 ```
 
 If both gates pass, derive the change descriptor:
@@ -522,10 +521,9 @@ Only write back when something NEW is discovered.
   # Heading form (### …) so kg-ingest extracts it as its OWN node (a flat bullet
   # would be absorbed into the previous convention's body and never be queryable).
   ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-  LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+  LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
   printf '\n### %s — %s\n' "$(date +%F)" "$CONV" | python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/conventions.md" 2>/dev/null || true
-  KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-  [ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+  KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
   [ -x "$KG_WRITE" ] && "$KG_WRITE" convention "$CONV" "pr" 2>/dev/null || true
   ```
 
@@ -544,7 +542,7 @@ sed -n '/^RESULT:/p' "$DECISIONS_DIR/report.txt" > "$DECISIONS_DIR/results.txt"
 printf '%s\n' {every command run this turn, one per argument} > "$DECISIONS_DIR/commands.txt"
 git diff --name-only "origin/{default-branch}...HEAD" > "$DECISIONS_DIR/changed.txt"
 printf '%s\n' {every command in the CLAUDE.md Test Commands table, one per argument} > "$DECISIONS_DIR/required.txt"
-DECISION=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" verifier_pr --mode "$DECISIONS_MODE_RESOLVED" --skill pr --step completion-verification --report "$DECISIONS_DIR/report.txt" --results "$DECISIONS_DIR/results.txt" --commands "$DECISIONS_DIR/commands.txt" --changed "$DECISIONS_DIR/changed.txt" --required "$DECISIONS_DIR/required.txt")
+DECISION=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" verifier_pr --mode "$DECISIONS_MODE_RESOLVED" --skill pr --step completion-verification --report "$DECISIONS_DIR/report.txt" --results "$DECISIONS_DIR/results.txt" --commands "$DECISIONS_DIR/commands.txt" --changed "$DECISIONS_DIR/changed.txt" --required "$DECISIONS_DIR/required.txt")
 TOKEN="${DECISION%%$'\n'*}"
 IDS="${DECISION#*ids=}"
 ```
@@ -581,7 +579,7 @@ Do NOT block on gaps. User decides whether to rerun.
 Never when `DECISIONS_MODE_RESOLVED` is `off` (the gate did not run, so there is no row). Right after the spawn returns, write the verifier's verdict back to the gate's rows — always the verdict token, never the report text (`PASS` → every noul true; `GAPS FOUND` → the nouls named in the gaps false, the rest true; `INCONCLUSIVE` → nothing written):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome verifier_pr --ids "$IDS" --verdict "{PASS|GAPS FOUND|INCONCLUSIVE}"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome verifier_pr --ids "$IDS" --verdict "{PASS|GAPS FOUND|INCONCLUSIVE}"
 ```
 
 ### /calibrate Integration
@@ -661,7 +659,7 @@ review decision to the recognized token — never pass GitHub's raw string:
 ```bash
 REVIEW_DECISION_RAW=$(gh pr view {N} --json reviewDecision --jq '.reviewDecision // ""')
 REVIEW_DECISION=$(printf '%s\n' "$REVIEW_DECISION_RAW" | sed -e 's/^APPROVED$/approved/' -e 's/^CHANGES_REQUESTED$/changes_requested/' -e 's/^REVIEW_REQUIRED$/merged_without_review/' -e 's/^$/merged_without_review/')
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome pr_triage --pr {N} --review-decision "$REVIEW_DECISION"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome pr_triage --pr {N} --review-decision "$REVIEW_DECISION"
 ```
 
 `APPROVED` → `approved`, `CHANGES_REQUESTED` → `changes_requested`, null / absent /
@@ -670,7 +668,7 @@ in-session (an external steward that ran `/review-pr` itself) may pass them dire
 `--pr` — same command, same token:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome pr_triage --ids "$PR_TRIAGE_IDS" --review-decision "$REVIEW_DECISION"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome pr_triage --ids "$PR_TRIAGE_IDS" --review-decision "$REVIEW_DECISION"
 ```
 
 The decision ids were persisted by
@@ -692,7 +690,7 @@ file otherwise):
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 printf '%s\n' "$COMMENT_BODY" > "$DECISIONS_TMP/comment.txt"
 printf '%s\n' "$COMMENT_HUNK" > "$DECISIONS_TMP/comment-hunk.diff"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" comment_size --mode "$DECISIONS_MODE_RESOLVED" --skill pr --step review-activity --comment "$DECISIONS_TMP/comment.txt" --hunk "$DECISIONS_TMP/comment-hunk.diff" --author "$AUTHOR_ROLE")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" comment_size --mode "$DECISIONS_MODE_RESOLVED" --skill pr --step review-activity --comment "$DECISIONS_TMP/comment.txt" --hunk "$DECISIONS_TMP/comment-hunk.diff" --author "$AUTHOR_ROLE")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 COMMENT_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -709,7 +707,7 @@ COMMENT_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 Then, unless `COMMENT_IDS` is `{}`, back-fill (shadow exactly as enforce):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome comment_size --ids "$COMMENT_IDS" --acted "$ACTED"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome comment_size --ids "$COMMENT_IDS" --acted "$ACTED"
 ```
 
 `ACTED` ∈ `pushed|replied|skipped`. Off → nothing in (a) or (b) runs.

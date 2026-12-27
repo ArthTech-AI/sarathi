@@ -40,10 +40,12 @@ REAL_HOME="$(eval echo ~"$(id -un)" 2>/dev/null || echo "$HOME")"
 AGENTS_DIR="$REAL_HOME/.claude-agents"
 MANIFEST="${MANIFEST_OVERRIDE:-$AGENTS_DIR/portable.manifest}"
 
-# Require .claude/ directory
-if [ ! -d "$CLAUDE_DIR" ]; then
+# Require .claude/ directory: a real one. A linked .claude (or a planted link at the
+# temp file) would redirect the registry write outside the project (#789).
+if [ ! -d "$CLAUDE_DIR" ] || [ -L "$CLAUDE_DIR" ]; then
     exit 0
 fi
+rm -f "$REGISTRY_FILE.tmp" 2>/dev/null || true
 
 # Require python3 for frontmatter extraction
 if ! command -v python3 &>/dev/null; then
@@ -59,7 +61,11 @@ extract_frontmatter() {
     local source="$3"       # "portable" or "project"
     local visibility="$4"   # "public" or "internal"
 
-    python3 << PYEOF
+    # Quoted heredoc + argv, python3 -I (v1.0.5 security fix, #789): the file name
+    # comes from the project (.claude/agents, .claude/skills), and pasting it into the
+    # source let a committed name like  x","agent","project","internal");<code>;("y.md
+    # run as Python; without -I a planted json.py in the project was imported.
+    python3 -I - "$file" "$entry_type" "$source" "$visibility" <<'PYEOF'
 import re, json, sys
 
 def extract(filepath, entry_type, source, visibility):
@@ -217,7 +223,7 @@ def extract(filepath, entry_type, source, visibility):
 
     return entry
 
-result = extract("$file", "$entry_type", "$source", "$visibility")
+result = extract(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
 if result:
     print(json.dumps(result))
 PYEOF
@@ -322,7 +328,7 @@ GENERATED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     for entry in "${ENTRIES[@]:-}"; do
         echo "$entry"
     done
-} | python3 -c "
+} | python3 -I -c "
 import json, sys
 
 entries = []
@@ -348,7 +354,7 @@ print(json.dumps(registry, indent=2, ensure_ascii=False))
 " > "$REGISTRY_FILE.tmp"
 
 # Validate JSON before replacing
-if python3 -c "import json; json.load(open('$REGISTRY_FILE.tmp'))" 2>/dev/null; then
+if python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' "$REGISTRY_FILE.tmp" 2>/dev/null; then
     mv "$REGISTRY_FILE.tmp" "$REGISTRY_FILE"
 else
     # Fallback: try jq validation

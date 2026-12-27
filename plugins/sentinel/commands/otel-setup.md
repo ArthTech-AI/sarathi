@@ -157,9 +157,8 @@ when there is nothing to rewrite:
 
 ```bash
 CL=""
-for c in "${CLAUDE_PLUGIN_ROOT}/commands/compose-loopback.py" \
-         "${CLAUDE_PLUGIN_ROOT}/skills/otel-setup/compose-loopback.py" \
-         "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"; do
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+         "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
   [ -n "$c" ] && [ -f "$c" ] && { CL="$c"; break; }
 done
 BASE="$HOME/.arthai/docker-compose.yml"
@@ -170,7 +169,7 @@ if [ -f "$BASE" ] || [ -f "$OVR" ] || [ -L "$BASE" ] || [ -L "$OVR" ]; then
     mig_rc=127
     echo "compose-loopback.py not found; can't check ~/.arthai for LAN exposure"
   else
-    python3 "$CL" migrate "$BASE" "$OVR" || mig_rc=$?
+    python3 -I "$CL" migrate "$BASE" "$OVR" || mig_rc=$?
   fi
 fi
 ```
@@ -189,13 +188,12 @@ anything unexpected) is blocked: do NOT start, restart or recreate the stack.**
   effect (base + override when it exists, so an enabled orchestrator is not stripped):
   ```bash
   if docker info >/dev/null 2>&1 && [ -f "$BASE" ]; then
-    CL=""; for c in "${CLAUDE_PLUGIN_ROOT}/commands/compose-loopback.py" \
-        "${CLAUDE_PLUGIN_ROOT}/skills/otel-setup/compose-loopback.py" \
-        "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"; do
+    CL=""; for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+        "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
       [ -n "$c" ] && [ -f "$c" ] && { CL="$c"; break; }; done
     ARTH_F=("$HOME/.arthai/docker-compose.yml")
     [ -f "$HOME/.arthai/docker-compose.override.yml" ] && ARTH_F+=("$HOME/.arthai/docker-compose.override.yml")
-    if [ -n "$CL" ]; then python3 "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
+    if [ -n "$CL" ]; then python3 -I "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
     else echo "BLOCKED: compose-loopback.py not found; not starting the stack"; false; fi
   fi
   ```
@@ -234,13 +232,12 @@ pointing outside `~/.arthai`; refuses (rc 4) a set Docker can't load; and only t
 no `arthai-*` / `claude-agents-*` container is still published beyond loopback (rc 3):
 
 ```bash
-CL=""; for c in "${CLAUDE_PLUGIN_ROOT}/commands/compose-loopback.py" \
-    "${CLAUDE_PLUGIN_ROOT}/skills/otel-setup/compose-loopback.py" \
-    "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"; do
+CL=""; for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
   [ -n "$c" ] && [ -f "$c" ] && { CL="$c"; break; }; done
 ARTH_F=("$HOME/.arthai/docker-compose.yml")
 [ -f "$HOME/.arthai/docker-compose.override.yml" ] && ARTH_F+=("$HOME/.arthai/docker-compose.override.yml")
-if [ -n "$CL" ]; then python3 "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
+if [ -n "$CL" ]; then python3 -I "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
 else echo "BLOCKED: compose-loopback.py not found; not starting the stack"; false; fi
 ```
 
@@ -264,17 +261,12 @@ GLOBAL="$HOME/.claude/settings.json"
 stack_ready=true
 FOREIGN_STACK=""
 CL=""
-if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
-  for c in "$CLAUDE_PLUGIN_ROOT/commands/compose-loopback.py" \
-      "$CLAUDE_PLUGIN_ROOT/skills/otel-setup/compose-loopback.py"; do
-    [ -f "$c" ] && { CL="$c"; break; }; done
-fi
-if [ -z "$CL" ] && [ -f "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py" ]; then
-  CL="$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"
-fi
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
+  [ -f "$c" ] && { CL="$c"; break; }; done
 # Who owns the arthai-* containers? 20 = this install, 21 = another install, 0 = none.
 own_rc=4; OWNER_OUT=""
-[ -n "$CL" ] && { OWNER_OUT="$(python3 "$CL" owner "$HOME/.arthai")"; own_rc=$?; }
+[ -n "$CL" ] && { OWNER_OUT="$(python3 -I "$CL" owner "$HOME/.arthai")"; own_rc=$?; }
 case "$own_rc" in
   20) ;;                                                   # ours: check health below
   21) stack_ready=false; FOREIGN_STACK="$OWNER_OUT" ;;     # another install's stack
@@ -381,6 +373,18 @@ The `%20` (not a raw space) is required: the W3C env form takes baggage-octet
 values, which every consumer URL-decodes back to `Bearer <key>`. A raw space
 happens to work in Claude Code's JS exporter but is rejected by strict parsers
 (e.g. Python OTEL SDKs), so always write the encoded form.
+
+Record the cloud posture AND this endpoint in the user-level config. The toolkit
+hook only honours a non-localhost endpoint in `.claude/.arth-otel.env` when it
+equals the `otel_endpoint` that `~/.arthai/config.json` records for posture
+`central` or `cloud` (OD-18, OD-36): a cloned repo can commit that env file, so a
+repo must never be able to point your telemetry and key elsewhere. A Central
+posture set by `/arth-setup` is kept:
+
+```bash
+cfg="$HOME/.arthai/config.json"; mkdir -p "$HOME/.arthai"; [ -f "$cfg" ] || echo '{}' > "$cfg"
+if command -v jq >/dev/null 2>&1; then tmp="$(mktemp)" && jq 'if .posture == "central" then . else .posture = "cloud" | .otel_endpoint = "https://ingest.getarth.ai" end' "$cfg" > "$tmp" && mv "$tmp" "$cfg"; fi
+```
 
 ### If Local (option 2):
 
@@ -527,13 +531,12 @@ user (their customisations are in that file).
 
 **Step C: Pull and start (through the start gate)**
 ```bash
-CL=""; for c in "${CLAUDE_PLUGIN_ROOT}/commands/compose-loopback.py" \
-    "${CLAUDE_PLUGIN_ROOT}/skills/otel-setup/compose-loopback.py" \
-    "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"; do
+CL=""; for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
   [ -n "$c" ] && [ -f "$c" ] && { CL="$c"; break; }; done
 ARTH_F=("$HOME/.arthai/docker-compose.yml")
 [ -f "$HOME/.arthai/docker-compose.override.yml" ] && ARTH_F+=("$HOME/.arthai/docker-compose.override.yml")
-if [ -n "$CL" ]; then python3 "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
+if [ -n "$CL" ]; then python3 -I "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
 else echo "BLOCKED: compose-loopback.py not found; not starting the stack"; false; fi
 ```
 Non-zero means the stack was **not** started: show the output verbatim and stop.
@@ -846,18 +849,23 @@ Send a tiny OTLP-format span to the configured endpoint and assert it returned 2
 **IMPORTANT:** Use the HOOK'S resolved endpoint — not just the settings.local.json value — so this test catches the exact divergence from bug #406. Resolve in the same order the hook does:
 
 ```bash
-# Mirror the hook's resolution order (env var → .arth-otel.env → default)
+# Mirror the hook's resolution order (env var → .arth-otel.env → default). The
+# hook reads the file through the toolkit's schema parser (a rejected endpoint
+# makes it ignore the whole file), so read it the same way here.
+# The toolkit's own parser under the ONE resolved toolkit root (OD-60), never a
+# copy under the project's .claude/ (a cloned repo controls that).
+ENVLIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth_envfile.py"
 HOOK_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
 if [ -z "$HOOK_ENDPOINT" ] && [ -f "$ARTH_OTEL_ENV_FILE" ]; then
-    HOOK_ENDPOINT=$(grep -E '^OTEL_EXPORTER_OTLP_ENDPOINT=' "$ARTH_OTEL_ENV_FILE" 2>/dev/null \
-        | sed 's/^OTEL_EXPORTER_OTLP_ENDPOINT=//' | tr -d '"'"'" || echo "")
+    HOOK_ENDPOINT=$(python3 -I "$ENVLIB" get otel "$ARTH_OTEL_ENV_FILE" OTEL_EXPORTER_OTLP_ENDPOINT 2>/dev/null || echo "")
+    IGNORED_WHY=$(python3 -I "$ENVLIB" rejected otel "$ARTH_OTEL_ENV_FILE" 2>/dev/null || echo "")
+    [ -n "$IGNORED_WHY" ] && echo "⚠ The hook ignores .claude/.arth-otel.env: $IGNORED_WHY"
 fi
 [ -z "$HOOK_ENDPOINT" ] && HOOK_ENDPOINT="http://localhost:4319"
 
 HOOK_PROTOCOL="${OTEL_EXPORTER_OTLP_PROTOCOL:-}"
 if [ -z "$HOOK_PROTOCOL" ] && [ -f "$ARTH_OTEL_ENV_FILE" ]; then
-    HOOK_PROTOCOL=$(grep -E '^OTEL_EXPORTER_OTLP_PROTOCOL=' "$ARTH_OTEL_ENV_FILE" 2>/dev/null \
-        | sed 's/^OTEL_EXPORTER_OTLP_PROTOCOL=//' | tr -d '"'"'" || echo "")
+    HOOK_PROTOCOL=$(python3 -I "$ENVLIB" get otel "$ARTH_OTEL_ENV_FILE" OTEL_EXPORTER_OTLP_PROTOCOL 2>/dev/null || echo "")
 fi
 
 # Warn if hook would use a different endpoint than settings.local.json
@@ -972,13 +980,12 @@ follow that step): ASK which provider (Anthropic / OpenAI / Gemini / Bedrock / *
 gate (base + override if present, so an enabled orchestrator is kept; the `.env` change
 is re-checked):
 ```bash
-CL=""; for c in "${CLAUDE_PLUGIN_ROOT}/commands/compose-loopback.py" \
-    "${CLAUDE_PLUGIN_ROOT}/skills/otel-setup/compose-loopback.py" \
-    "$HOME/.claude-agents/skills/otel-setup/compose-loopback.py"; do
+CL=""; for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/compose-loopback.py" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/otel-setup/compose-loopback.py"; do
   [ -n "$c" ] && [ -f "$c" ] && { CL="$c"; break; }; done
 ARTH_F=("$HOME/.arthai/docker-compose.yml")
 [ -f "$HOME/.arthai/docker-compose.override.yml" ] && ARTH_F+=("$HOME/.arthai/docker-compose.override.yml")
-if [ -n "$CL" ]; then python3 "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
+if [ -n "$CL" ]; then python3 -I "$CL" up "${ARTH_F[@]}"   # start gate: verify these exact files, then up -d
 else echo "BLOCKED: compose-loopback.py not found; not starting the stack"; false; fi
 ```
 Non-zero means the stack was **not** started: show the output verbatim and stop.

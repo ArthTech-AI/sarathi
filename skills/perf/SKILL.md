@@ -26,7 +26,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -73,9 +73,9 @@ rung of the 3-rung ladder (full contract: `skills/_lib/arth-memory-tier05.md`).
 Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard — keep each command
 trivial):
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph (fallback) below
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph (fallback) below
    grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph (fallback) below
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
    # If both gates pass, call mcp__arth-memory__compile_context with:
    #   scope_key = the scope-key output above
    #   task      = the same "performance {scope keywords}" string the kg-query call below uses
@@ -85,8 +85,7 @@ trivial):
    # tokens preserved verbatim, store as KG_CONTEXT.
 
 Tier 0.5 — Knowledge Graph (fallback rung — fires when arth-memory is absent, unhealthy, or returned nothing above):
-   KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-   [ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+   KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
    if [ -f "$KG_SCRIPT" ]; then
        kg_result=$("$KG_SCRIPT" "performance {scope keywords}" --top 10 --threshold 0.3 2>/dev/null)
        # Surfaces: past perf decisions, architecture patterns, known bottlenecks
@@ -248,7 +247,7 @@ SKILL_EXTENSIONS: composition == "extend" and integrates_with == "perf"
 
 If no registry exists, all maps are empty — generic perf team runs unchanged.
 
-**Load model policy**: read `model-policy.yml` (resolve `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` first, then `~/.claude-agents/model-policy.yml`, then `.claude/model-policy.yml`) and build
+**Load model policy**: read `model-policy.yml` (resolve `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` first (the one toolkit root, OD-60), then `.claude/model-policy.yml`) and build
 `POLICY[agent_key] = { "model", "effort", "fallback" }`. Every spawn below uses
 `{POLICY['<key>']['model']}` — single source of truth. If unreadable, the hardcoded
 default in each spawn stands.
@@ -567,8 +566,7 @@ After all agents complete, aggregate results into the final report:
    + `kg-write.sh pattern "perf pattern: {summary}" "perf"`
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_WRITE" ] && "$KG_WRITE" "{type}" "{one-line summary}" "perf"
 ```
 

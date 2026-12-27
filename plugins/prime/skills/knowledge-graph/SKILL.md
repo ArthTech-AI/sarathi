@@ -23,11 +23,9 @@ Add this block BEFORE reading KB files directly:
 
 ```bash
 # Supplemental KB context via knowledge graph.
-# Use the literal ${CLAUDE_PLUGIN_ROOT} (Claude Code substitutes exactly that
-# text in plugin content; the default form (":-") is NOT substituted and the
-# variable is not exported to the Bash tool), then the symlink-install path.
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+# The ONE resolved toolkit root (OD-60): the plugin path Claude Code writes in,
+# else the git-clone install; a copy inside the project never runs.
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     kg_result=$("$KG_SCRIPT" "<task keywords>" 2>/dev/null)
     kg_exit=$?

@@ -71,7 +71,7 @@ Start each Bash block that touches `.claude/` with the two prelude lines:
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/specs/x.md" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -93,7 +93,7 @@ python3 -I "$LIB" ensure-dir "$ROOT/.claude/specs"                             #
 At the start of skill execution (after argument parsing), write a breadcrumb:
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf 'planning\n' | python3 -I "$LIB" file "$ROOT/.claude/verification-pending"
 ```
 
@@ -311,9 +311,9 @@ Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard — keep each command
 trivial, same discipline as the org memory KB block further down):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph Query (fallback) below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -339,9 +339,9 @@ repo often bind the whole org. Attempted ONLY when the SAME status + health
 gates above passed, PLUS one more gate (each line trivial, same Bash-guard
 discipline):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip team-scope query
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip team-scope query
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip team-scope query
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" group-id                          # must print a NON-EMPTY group id — empty → skip team-scope query silently (no team/org configured; fail-open)
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" group-id                          # must print a NON-EMPTY group id — empty → skip team-scope query silently (no team/org configured; fail-open)
 ```
 If all three pass, ALSO call `mcp__arth-memory__compile_context` with:
 - `scope_level: "team"`
@@ -364,8 +364,7 @@ An arth-memory gate that printed anything other than `configured` (including
 covers. Run the block below as written, before the raw KB reads:
 
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 kg_result=$("$KG_SCRIPT" "<3-5 keywords from feature-name and FEATURE_BRIEF>" --top 10 --threshold 0.3 2>/dev/null)
 kg_exit=$?
 ```
@@ -409,8 +408,7 @@ If `.claude/registry.json` does not exist, skip this step and set `AGENT_SUBSTIT
 If the project has opted into compliance/security/testing extension packs, inject active rules into the PRD-writing PM and Architect prompts so the resulting PRD references applicable constraints. Zero overhead if no packs are enabled.
 
 ```bash
-source "$(pwd)/skills/_lib/extensions-context.sh" 2>/dev/null || \
-  source "${CLAUDE_PLUGIN_ROOT}/skills/_lib/extensions-context.sh" 2>/dev/null || true
+source "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/extensions-context.sh" 2>/dev/null || true
 EXT_CONTEXT=$(emit_extensions_context "planning" 2>/dev/null || echo "")
 ```
 
@@ -420,7 +418,7 @@ See `skills/implement/SKILL.md` Step 3i for the canonical pattern.
 
 ### 3. Load Model Policy (Single Source of Truth)
 
-Read `model-policy.yml` — resolve from the first that exists: `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` (marketplace plugin), `~/.claude-agents/model-policy.yml` (git-clone install), then `.claude/model-policy.yml` (project copy). Build:
+Read `model-policy.yml` — resolve from the first that exists: `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` (the one toolkit root, OD-60), then `.claude/model-policy.yml` (project copy). Build:
 
 ```
 POLICY[agent_key] = { "model": ..., "effort": ..., "fallback": ... }
@@ -442,7 +440,7 @@ When spawning any agent, if the Task call returns a model-sunset/deprecation err
 **Create the specs directory:**
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" ensure-dir "$ROOT/.claude/specs"
 ```
 
@@ -684,10 +682,9 @@ Resolve the toolkit root before sourcing (ATTACK-4 mitigation — handles invoca
 ```bash
 # Resolve toolkit root: the directory containing .claude/. The skill executor's CWD
 # may not be the toolkit root, so we cannot rely on a bare relative path.
-# Prefer the plugin root when running as an installed marketplace plugin
-# (the lib is shipped under ${CLAUDE_PLUGIN_ROOT}/hooks/lib/); fall back to the
-# repo root for local/dev installs. (issue #451)
-TOOLKIT_ROOT="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}")"
+# The ONE resolved toolkit root (OD-60): the plugin root on a marketplace install
+# (the lib ships under hooks/lib/), else the git-clone install; never the project.
+TOOLKIT_ROOT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')"
 source "$TOOLKIT_ROOT/hooks/lib/design-spec-drift.sh"
 ```
 
@@ -721,7 +718,7 @@ _TMP_PRD_BODY=$(mktemp)
     printf '%s' "$ARCHITECT_FEASIBILITY"
 } > "$_TMP_PRD_BODY"
 
-PRD_HASH=$(python3 -c "
+PRD_HASH=$(python3 -I -c "
 import hashlib, sys
 with open(sys.argv[1]) as f:
     body = f.read()
@@ -771,7 +768,7 @@ After the agent returns, verify the temp file exists and contains all 6 required
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 DESIGN_TMP=".claude/specs/{feature-name}-design.html.tmp"
 REQUIRED_SECTIONS=(
     'id="story-cross-reference"'
@@ -900,10 +897,9 @@ Reuse the existing slug normalization from Step 0 (Q1). Apply it to `$FEATURE_NA
 The PRD file is already on disk. Source the shared helper and compute the PRD body hash using the same normalization that `--check` and the drift hook use:
 
 ```bash
-# Prefer the plugin root when running as an installed marketplace plugin
-# (the lib is shipped under ${CLAUDE_PLUGIN_ROOT}/hooks/lib/); fall back to the
-# repo root for local/dev installs. (issue #451)
-TOOLKIT_ROOT="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}")"
+# The ONE resolved toolkit root (OD-60): the plugin root on a marketplace install
+# (the lib ships under hooks/lib/), else the git-clone install; never the project.
+TOOLKIT_ROOT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')"
 source "$TOOLKIT_ROOT/hooks/lib/design-spec-drift.sh"
 PRD_HASH=$(compute_prd_body_hash "$FEATURE_NAME" ".claude/specs")
 if [ $? -ne 0 ] || [ -z "$PRD_HASH" ]; then
@@ -955,10 +951,9 @@ If `DESIGN_FAILED` was set in Step 4e.4, prepend the same one-line warning as St
 Reached ONLY via the Step -1 dispatch when `--check <feature>` was passed.
 
 ```bash
-# Prefer the plugin root when running as an installed marketplace plugin
-# (the lib is shipped under ${CLAUDE_PLUGIN_ROOT}/hooks/lib/); fall back to the
-# repo root for local/dev installs. (issue #451)
-TOOLKIT_ROOT="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}")"
+# The ONE resolved toolkit root (OD-60): the plugin root on a marketplace install
+# (the lib ships under hooks/lib/), else the git-clone install; never the project.
+TOOLKIT_ROOT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')"
 source "$TOOLKIT_ROOT/hooks/lib/design-spec-drift.sh"
 
 if compare_prd_hash "$FEATURE_NAME" ".claude/specs"; then
@@ -1053,9 +1048,9 @@ After writing the PRD file successfully, finalize the design spec:
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 # 1. Patch the design spec temp file's spec_hash from PENDING to the real hash.
-DESIGN_BODY_HASH=$(python3 -c "
+DESIGN_BODY_HASH=$(python3 -I -c "
 import re, hashlib, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -1159,10 +1154,9 @@ DECISION="PRD generated: {feature-name} (feasibility: {GREEN|YELLOW|RED})"
 # Heading form (### …) so kg-ingest extracts it as its OWN node — a flat bullet
 # would be absorbed into the previous decision's body and never be queryable.
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf '\n### %s — %s\n' "$(date +%F)" "$DECISION" | python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/decisions.md" 2>/dev/null || true
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -x "$KG_WRITE" ] && "$KG_WRITE" decision "$DECISION" "planning" 2>/dev/null || true
 ```
 

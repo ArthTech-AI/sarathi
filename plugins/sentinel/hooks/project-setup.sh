@@ -15,10 +15,16 @@
 set -euo pipefail
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
+# Toolkit code only through the ONE resolver (OD-47).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+PLUGIN_ROOT="${ARTH_TK_ROOT:-}"
 MARKER_FILE="$PROJECT_DIR/.claude/.toolkit-setup-done"
 
-# Exit silently if CLAUDE_PLUGIN_ROOT is not set (not running from a plugin context)
+# Exit silently when there is no toolkit root (not running from a plugin/install)
 if [ -z "$PLUGIN_ROOT" ]; then
     exit 0
 fi
@@ -67,6 +73,8 @@ is_tracked() {
     git -C "$PROJECT_DIR" ls-files --error-unmatch -- "$1" >/dev/null 2>&1
 }
 
+# OD-64: a CLAUDE.md that is a symbolic link (dangling or untracked) is never written through; steps 1-2 then act on /dev/null.
+arth_tk_proj_writable "$CLAUDE_MD" || CLAUDE_MD=/dev/null
 # 1. Create CLAUDE.md from template if it doesn't exist (never overwrite existing)
 if [ ! -f "$CLAUDE_MD" ]; then
     PROJECT_NAME=$(basename "$PROJECT_DIR")
@@ -132,7 +140,9 @@ if git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         *) IGNORE_FILE="$PROJECT_DIR/$IGNORE_FILE" ;;
     esac
 fi
-if [ -n "$IGNORE_FILE" ] && ! grep -qF "$GITIGNORE_START" "$GITIGNORE" 2>/dev/null \
+# .gitignore is repo content (a committed link would redirect the append); a
+# git dir's info/exclude is not shipped by a clone and may sit outside the project.
+if [ -n "$IGNORE_FILE" ] && { [ "$IGNORE_FILE" != "$GITIGNORE" ] || arth_tk_proj_writable "$IGNORE_FILE"; } && ! grep -qF "$GITIGNORE_START" "$GITIGNORE" 2>/dev/null \
    && ! grep -qF "$GITIGNORE_START" "$IGNORE_FILE" 2>/dev/null; then
     mkdir -p "$(dirname "$IGNORE_FILE")"
     if [ -s "$IGNORE_FILE" ]; then
@@ -143,7 +153,9 @@ if [ -n "$IGNORE_FILE" ] && ! grep -qF "$GITIGNORE_START" "$GITIGNORE" 2>/dev/nu
 fi
 
 # 4. Write marker file with current version
-mkdir -p "$PROJECT_DIR/.claude"
-printf '%s\n' "$TOOLKIT_VERSION" > "$MARKER_FILE"
+if arth_tk_proj_writable "$MARKER_FILE"; then
+    mkdir -p "$PROJECT_DIR/.claude"
+    printf '%s\n' "$TOOLKIT_VERSION" > "$MARKER_FILE"
+fi
 
 exit 0

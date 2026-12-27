@@ -54,7 +54,7 @@
 #                project file must not be able to forge measurements or the engine cache)
 #
 # Plugin-root idiom at call sites (one trivial command per line):
-#   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" status
+#   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" status
 #
 # ── Env (all optional; see decisions-guard §2) ─────────────────────────────────────
 #   ARTH_DECISIONS_MODE, ARTH_DECISIONS_BACKEND (direct|cloudflare|vercel|local), ARTH_DECISIONS_BASE_URL,
@@ -81,14 +81,33 @@
 
 set -uo pipefail
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+# OD-66: normalise HOME/PATH/CLAUDE_PROJECT_DIR through the ONE resolver lib
+# BEFORE $HOME/.arthai/.env is sourced: HOME=. (a project settings env value)
+# would source the repo's own .arthai/.env as shell. Without the lib, or when
+# normalisation refuses, no .env is sourced at all (fail closed: no token).
+_arth_env_ok=false
+if . "$ARTH_SELF_DIR/../../hooks/lib/arth-toolkit.sh" 2>/dev/null; then
+    arth_tk_normalise_env && _arth_env_ok=true
+fi
+
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
 
 # Locate the implementation without external commands (dirname is not a
 # builtin — this must work even when PATH is empty, see the python3 check).
-_DECISIONS_SELF="${BASH_SOURCE[0]}"
+_DECISIONS_SELF="$ARTH_SELF_DIR/${0##*/}"
 _DECISIONS_DIR="${_DECISIONS_SELF%/*}"
-[ "$_DECISIONS_DIR" = "$_DECISIONS_SELF" ] && _DECISIONS_DIR="."
+# (ARTH_SELF_DIR is absolute, so the %/* above always leaves a directory)
 DECISIONS_PY="$_DECISIONS_DIR/decisions.py"
 
 # python3 (or decisions.py) missing: status → off, everything else → silent exit 1.
@@ -101,10 +120,13 @@ if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$DECISIONS_PY" ]; then
 fi
 
 # Shared platform keys (single source of truth), silent no-op when absent.
-set -a
-# shellcheck source=/dev/null
-[ -f "$HOME/.arthai/.env" ] && . "$HOME/.arthai/.env" 2>/dev/null
-set +a
+# Sourced only after the OD-66 normalisation above (HOME=. would source the
+# repo's own .arthai/.env as shell).
+if $_arth_env_ok && [ -f "$HOME/.arthai/.env" ]; then
+    set -a
+    . "$HOME/.arthai/.env" 2>/dev/null
+    set +a
+fi
 
 # Line-oriented KEY=value read of an untrusted env file — never sourced.
 _env_file_get() {
@@ -122,4 +144,4 @@ else
   unset ARTH_DECISIONS_ENVFILE_MODE   # a partial install: the Python side reads the env file itself
 fi
 
-exec python3 "$DECISIONS_PY" "$@"
+exec python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$DECISIONS_PY" "$@"

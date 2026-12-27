@@ -121,7 +121,9 @@ def ask(args, kind: str, state: dict, state_dir: Path) -> dict | None:
            "bash", str(wrapper), "ask", state_path, str(question),
            "--gate", gate, "--skill", "eval", "--step", f"annotate:{kind}", "--decisions", "enforce"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=ASK_TIMEOUT_S)
+        # cwd = the project (OD-66): decisions.py trusts CLAUDE_PROJECT_DIR only when
+        # it names the cwd or its git root; the state dir sits inside it.
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=ASK_TIMEOUT_S, cwd=str(root))
     except (OSError, subprocess.TimeoutExpired):
         return None
     finally:

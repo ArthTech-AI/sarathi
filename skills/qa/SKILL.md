@@ -1,8 +1,8 @@
 ---
 name: qa
-description: "Run QA checks. Usage: /qa (commit), /qa full (comprehensive), /qa staging (deployed), /qa prod (read-only), /qa e2e-gen (opt-in), /qa visual (opt-in). Flags: <--commit-strict> <--workflow|--classic> <--invoked-by VALUE> <--decisions off|shadow|enforce>"
+description: "Run QA checks. Usage: /qa (commit), /qa full (comprehensive), /qa staging (deployed), /qa prod (read-only), /qa e2e-gen (opt-in), /qa visual (opt-in). Flags: <--commit-strict> <--workflow|--classic> <--invoked-by VALUE> <--decisions off|shadow|enforce> <--non-interactive>"
 user-invocable: true
-arguments: "<mode> <--commit-strict> <--workflow|--classic> <--invoked-by VALUE> <--decisions off|shadow|enforce>"
+arguments: "<mode> <--commit-strict> <--workflow|--classic> <--invoked-by VALUE> <--decisions off|shadow|enforce> <--non-interactive>"
 verifier-hints: '{"input":["code"],"output":["qa-report"],"checks":["report-exists"]}'
 priority: 55
 trigger: "run tests|test suite|qa|check quality|validate|verify|are tests passing"
@@ -41,7 +41,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -74,6 +74,7 @@ Flags (combine with any mode):
 - `--commit-strict` — commit mode only: suppress the A2 verifier→qa-domain auto-escalation (semantics defined in A2 below; declared here so the flag is discoverable).
 - `--workflow` / `--classic` — full mode only: force the F3 fan-out execution path (decided in Step F2.5). **Classic is the default.**
 - `--invoked-by <implement|fix|pr>` — set by calling skills. A known caller value skips the guided pass-path continuation prompt and returns the report + verdict to the caller (the caller's own flow contains the user's next-step decision). Unknown value → warn and treat as standalone. Standalone invocations are unchanged, and the failure prompt ("fix and re-run?") is NEVER suppressed.
+- `--non-interactive` — never prompt (same as `CLAUDE_AUTOPILOT=1` / `CI=true`) — see Non-Interactive Mode below.
 - `--decisions off|shadow|enforce` — per-invocation override of the Arth Decisions mode (ladder: flag → `ARTH_DECISIONS_MODE` env → project `.claude/qa-config.json` → `.claude/.arth-decisions.env` → global `~/.arthai/config.json`; see `skills/_lib/decisions-guard.md` §3). Resolved once in A1-J via `decisions.sh mode`. `off` is byte-identical to today. Unknown value → warn and treat as unset.
 
 ### A1 Empty-diff picker (no-arg + nothing in diff)
@@ -114,12 +115,27 @@ In non-interactive mode (CI / autopilot), empty-diff + no mode arg is a
 hard error: print `/qa: empty diff — specify mode (commit|full|staging|…)`
 and exit non-zero.
 
+### Non-Interactive Mode
+
+Active when `--non-interactive` is passed, OR env `CLAUDE_AUTOPILOT=1`, OR `CI=true`.
+
+- Never call `AskUserQuestion`.
+- Checkpoints with a documented non-interactive default take it (the empty-diff
+  picker → hard error, see A1 below; workflow-disabled prompt → classic path with
+  a one-line notice; test-promotion offer → no-promote; failure prompt → report
+  and exit non-zero).
+- A checkpoint with no safe default **ends the run** with a clear error naming
+  the checkpoint and a non-zero exit — never improvise an answer.
+- Model policy is read once (`POLICY`, Step 3g-qa): scan/classification on
+  `POLICY['explore-light']['model']` (haiku), test authoring/verification on the
+  Sonnet worker tiers from the policy. Never hardcode a model name.
+
 ### A1-J Arth Decisions mode — resolve once, before the mode line
 
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -129,7 +145,7 @@ This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `
 If `DECISIONS_MODE_RESOLVED` is `off`, nothing in this section applies. The Phase 1 gates (G1 + G3 in Step 3, G2 in Step 4b, G6 in Step 10, G4 in Step 11, G5 in A2) never call the wrapper's `ask` from this file. Every gate block starts with the same guard — **if `DECISIONS_MODE_RESOLVED` is `off`, skip the block entirely: today's behaviour, no Arth Decisions command runs, no scratch file is written** — and then calls ONE command (contract: `skills/_lib/decisions-guard.md` §10), parsing its two-line stdout the same way everywhere:
 
 ```bash
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" <gate> --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step <step> <gate inputs>)
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" <gate> --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step <step> <gate inputs>)
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -148,8 +164,8 @@ After the mode is resolved (whether from arg, from default-with-diff, or
 from the empty-diff picker), increment usage and print the mode line:
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment qa)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder qa)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment qa)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder qa)
 DIFF_FILES=$(git diff --name-only HEAD 2>/dev/null | wc -l | tr -d ' ')
 ```
 
@@ -206,9 +222,9 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    Attempted ONLY when both bash gates below pass — each line is a single
    trivial command (a compound block trips the Bash guard):
    ```bash
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Tier 0.5 fallback below
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Tier 0.5 fallback below
    grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Tier 0.5 fallback below
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
    ```
    If both gates pass, call `mcp__arth-memory__compile_context` with:
    - `scope_key` — the `scope-key` output above
@@ -226,8 +242,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    **Tier 0.5 — KG query (fallback rung — fires when arth-memory is absent,
    unhealthy, or returned nothing above; fast, ranked):**
    ```bash
-   KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-   [ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+   KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
    if [ -f "$KG_SCRIPT" ]; then
        kg_result=$("$KG_SCRIPT" "{changed file names} {test keywords}" --top 10 --threshold 0.3 2>/dev/null)
        # Exit 0 + non-empty: use ranked nodes to prioritize test areas
@@ -335,7 +350,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    git diff "$DIFF_RANGE" > "$DECISIONS_TMP/diff.patch"
    DIFF_FILE="$DECISIONS_TMP/diff.patch"
    for F in $(git diff "$DIFF_RANGE" --name-only); do
-     DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" strategy --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --diff "$DIFF_FILE" --file "$F")
+     DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" strategy --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --diff "$DIFF_FILE" --file "$F")
      DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
      printf '%s -> %s\n' "$F" "$DECISION"
    done
@@ -353,7 +368,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    ```bash
    DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
    git log -1 --format=%B > "$DECISIONS_TMP/message.txt"
-   DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" review_depth --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --diff "$DIFF_FILE" --files "$(cat "$DECISIONS_TMP/files.json")" --message "$DECISIONS_TMP/message.txt")
+   DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" review_depth --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --diff "$DIFF_FILE" --files "$(cat "$DECISIONS_TMP/files.json")" --message "$DECISIONS_TMP/message.txt")
    DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
    REVIEW_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
    ```
@@ -365,7 +380,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    - After the review returns (Haiku or Sonnet, enforce or shadow), unless `REVIEW_IDS` is `{}`:
 
    ```bash
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome review_depth --ids "$REVIEW_IDS" --severity "$REVIEW_SEVERITY" --depth "$REVIEW_DEPTH"
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome review_depth --ids "$REVIEW_IDS" --severity "$REVIEW_SEVERITY" --depth "$REVIEW_DEPTH"
    ```
 
    `REVIEW_SEVERITY` is the highest severity in the code-review report (`CRITICAL|HIGH|MEDIUM|LOW|NONE`); `REVIEW_DEPTH` is `skim` when Haiku ran, `standard` when Sonnet ran.
@@ -395,7 +410,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    "Focus on domain-specific test scenarios the generic QA may miss. Don't duplicate
    standard lint/type/build checks."
 
-   **3g-qa — Load Model Policy (Single Source of Truth).** Read `model-policy.yml` — resolve from the first that exists: `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` (marketplace plugin), `~/.claude-agents/model-policy.yml` (git-clone install), then `.claude/model-policy.yml` (project copy). Build:
+   **3g-qa — Load Model Policy (Single Source of Truth).** Read `model-policy.yml` — resolve from the first that exists: `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` (the one toolkit root, OD-60), then `.claude/model-policy.yml` (project copy). Build:
 
    ```
    POLICY[agent_key] = { "model": ..., "effort": ..., "fallback": ... }
@@ -407,11 +422,11 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
 
    **Ask only about the TEST WORKERS** this step's table and G1 selected — `backend-qa`, `frontend-qa`, `e2e-qa`, `contract-qa`, `domain-qa`, `pbt-qa`, and any `AGENT_AUGMENTS` with `integrates_with == "qa"`. **Never ask about a reviewer, a red-team or a verifier spawn:** `code-review` has its own gate (G3 above) and is a pinned reviewer, `completion-verifier` has G4, and `qa-challenger` / `qa-domain` (A2) / `qa-test-promoter` are independence spawns whose tier is not this gate's to move. `decisions-state.py` enforces the reviewer pin itself (floor (a) → `pinned`, no ask), but do not send them in the first place.
 
-   For EACH selected test worker, one command before that worker is spawned in Step 5 (question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/implement` and `/fix`):
+   For EACH selected test worker, one command before that worker is spawned in Step 5 (question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/implement` and `/fix`):
 
    ```bash
    DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-   DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/lane-$LANE_NAME.md" --files "$(cat "$DECISIONS_TMP/lane-$LANE_NAME-files.json")" --goal "$QA_SCOPE_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT")
+   DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 3 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/lane-$LANE_NAME.md" --files "$(cat "$DECISIONS_TMP/lane-$LANE_NAME-files.json")" --goal "$QA_SCOPE_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT")
    LANE_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
    LANE_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
    LANE_RUNG=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^rung=//p')
@@ -430,7 +445,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    Outcome, once per asked worker, after that worker's report is in (shadow back-fills exactly as enforce):
 
    ```bash
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
    ```
 
    `LANE_RESULT` comes from what this run already observed for that worker — never a fresh judgment: `ok_first_try` (the worker emitted its machine-countable `RESULT:` line on its first pass and was never re-spawned); `retried` (that worker had to be run again — a missing or unparseable `RESULT:` line, or a re-run after a flaky failure); `escalated` (the orchestrator took its checks over, or A2 escalated to `qa-domain` for it); `failed` (the worker never produced a usable report). `LANE_GATES_PASSED` is `true` when that worker's `RESULT:` line said `verdict=PASS`, `false` when it said `verdict=FAIL`, empty when it emitted none. `LANE_REWORK_CYCLES` is how many times that worker was re-run (`0` unless `retried`). `LANE_FAILURE_CAUSE` is `plan` when the re-run was caused by a bad brief or a check the worker could not have run (excluded from the lane's label and never reported to the router), `implementation` when the worker had what it needed and still got it wrong, `unknown` otherwise. **One label set:** when the router rung decided, the same command reports the label to the router for the recorded `decision_id` — once, idempotency key `spawn-lane:<Arth Decisions decision id>`.
@@ -462,9 +477,9 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
 
    ```bash
    DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-   N=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pbt --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 4b --count --diff "$DIFF_FILE")
+   N=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pbt --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 4b --count --diff "$DIFF_FILE")
    for i in $(seq 0 $((N - 1))); do
-     DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pbt --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 4b --diff "$DIFF_FILE" --index "$i")
+     DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pbt --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 4b --diff "$DIFF_FILE" --index "$i")
      DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
      printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p' > "$DECISIONS_TMP/pbt-ids-$i.json"
      printf 'fn#%s %s\n' "$i" "$DECISION"
@@ -478,7 +493,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    - Outcome, after pbt-qa returns — once per function that triggered (`spawn:`), and in shadow once per function whenever pbt-qa ran; skip a function whose ids file holds `{}`:
 
    ```bash
-   bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome pbt --ids "$(cat "$DECISIONS_TMP/pbt-ids-$i.json")" --found '{"is_pure":true,"has_roundtrip_pair":false,"is_idempotent":true,"preserves_length":false,"is_order_operation":false}'
+   bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome pbt --ids "$(cat "$DECISIONS_TMP/pbt-ids-$i.json")" --found '{"is_pure":true,"has_roundtrip_pair":false,"is_idempotent":true,"preserves_length":false,"is_order_operation":false}'
    ```
 
    `--found` maps each noul to whether pbt-qa actually exercised a property of that kind for the function (a violation reported, or a permanent test recommended, in that category).
@@ -529,8 +544,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    - Only write if there's something new — deduplicate against existing entries
 
    ```bash
-   KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-   [ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+   KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
    [ -f "$KG_WRITE" ] && "$KG_WRITE" "{type}" "{one-line summary}" "qa"
    ```
 
@@ -543,7 +557,7 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
    DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
    printf 'type: %s\n%s\n' "{bug-pattern|coverage-gap|flaky}" "{entry text}" > "$DECISIONS_TMP/kb-candidate.txt"
    grep -n -i "{module or file keyword}" ".claude/qa-knowledge/{target}.md" > "$DECISIONS_TMP/kb-existing.txt"
-   DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" kb_dedupe --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 10 --candidate "$DECISIONS_TMP/kb-candidate.txt" --existing "$DECISIONS_TMP/kb-existing.txt")
+   DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" kb_dedupe --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 10 --candidate "$DECISIONS_TMP/kb-candidate.txt" --existing "$DECISIONS_TMP/kb-existing.txt")
    DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
    ```
 
@@ -576,12 +590,12 @@ You are the Chief QA Agent. Execute the QA framework in the mode resolved above.
 
 11. **Completion Verification**: Skip if: (a) mode is staging or prod — the verifier checks plan completion, which is irrelevant for deployment health checks; or (b) commit mode AND `git diff --stat HEAD~1 | tail -1` reports fewer than 50 total insertions+deletions. Both skip rules are evaluated first, exactly as today — when either applies, neither the verifier nor the G4 gate below runs.
 
-**G4 — Arth Decisions verifier pre-check.** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (spawn the Sonnet verifier below). Otherwise, write the five inputs, then ask (question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/verifier.json`, 5 nouls, act 0.85 / flag 0.15):
+**G4 — Arth Decisions verifier pre-check.** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (spawn the Sonnet verifier below). Otherwise, write the five inputs, then ask (question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/verifier.json`, 5 nouls, act 0.85 / flag 0.15):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 git diff "$DIFF_RANGE" --name-only > "$DECISIONS_TMP/changed.txt"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" verifier_qa --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 11 --report "$DECISIONS_TMP/report.md" --results "$DECISIONS_TMP/results.txt" --commands "$DECISIONS_TMP/commands.txt" --changed "$DECISIONS_TMP/changed.txt" --required "$DECISIONS_TMP/required.txt")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" verifier_qa --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step 11 --report "$DECISIONS_TMP/report.md" --results "$DECISIONS_TMP/results.txt" --commands "$DECISIONS_TMP/commands.txt" --changed "$DECISIONS_TMP/changed.txt" --required "$DECISIONS_TMP/required.txt")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 VERIFIER_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -600,7 +614,7 @@ Then branch on `DECISION`:
 - After the Sonnet verifier returns (`spawn` and `shadow` — the grounding event), unless `VERIFIER_IDS` is `{}`:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome verifier_qa --ids "$VERIFIER_IDS" --verdict "$VERIFIER_VERDICT" --gaps "$DECISIONS_TMP/verifier-output.txt"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome verifier_qa --ids "$VERIFIER_IDS" --verdict "$VERIFIER_VERDICT" --gaps "$DECISIONS_TMP/verifier-output.txt"
 ```
 
 `VERIFIER_VERDICT` is the verifier's own verdict — `PASS`, `GAPS FOUND` or `INCONCLUSIVE`; `$DECISIONS_TMP/verifier-output.txt` holds its full output (written with the Write tool when it returns; `--gaps` is only read for `GAPS FOUND`).
@@ -639,7 +653,7 @@ by spawning the `qa-domain` agent.
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" a2 --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step A2 --verifier-output "$DECISIONS_TMP/verifier-output.txt")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" a2 --mode "$DECISIONS_MODE_RESOLVED" --skill qa --step A2 --verifier-output "$DECISIONS_TMP/verifier-output.txt")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 A2_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -652,7 +666,7 @@ A2_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 `--commit-strict` semantics are unchanged: it suppresses the escalation whatever `DECISION` says (EC-7). After qa-domain returns — whenever A2 fired, keyword-triggered in shadow or Arth Decisions-triggered in enforce — unless `A2_IDS` is `{}`:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome a2 --ids "$A2_IDS" --confirmed "$A2_CONFIRMED"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome a2 --ids "$A2_IDS" --confirmed "$A2_CONFIRMED"
 ```
 
 `A2_CONFIRMED` is `true` when qa-domain's findings confirm a real domain-logic gap, else `false`.
@@ -990,7 +1004,7 @@ path. **This gate exists only in full mode; commit mode has no workflow path.** 
 spec: `skills/_lib/workflow-guard.md`.
 
 ```
-PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflow-prefs.sh"
+PREFS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/workflow-prefs.sh"
 ```
 
 1. **Resolve mode** —

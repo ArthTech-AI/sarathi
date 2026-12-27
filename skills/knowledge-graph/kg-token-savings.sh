@@ -19,6 +19,16 @@
 
 set -uo pipefail
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 PROJECT_DIR="."
 QUERY="conventions patterns domain rules"
 JSON=0
@@ -33,8 +43,9 @@ while [ $# -gt 0 ]; do
 done
 
 KB_DIR="$PROJECT_DIR/.claude/knowledge/shared"
-KG_QUERY="$PROJECT_DIR/.claude/skills/knowledge-graph/kg-query.sh"
-[ -f "$KG_QUERY" ] || KG_QUERY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kg-query.sh"
+# The toolkit's own copy (next to this script), never one under the project's
+# .claude/ (a cloned repo controls that path; v1.0.5 security fix, OD-24).
+KG_QUERY="$ARTH_SELF_DIR/kg-query.sh"
 GRAPH="$PROJECT_DIR/.claude/knowledge/graph.jsonl"
 KG_CAP_TOKENS=2000   # documented kg-query output cap (README "Token budget")
 

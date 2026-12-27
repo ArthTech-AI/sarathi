@@ -24,7 +24,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -57,7 +57,7 @@ python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm 
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -69,8 +69,8 @@ mode, increment usage and print the mode line per `skills/_lib/mode-line.md`
 v4 ladder spec. Fired ONCE per autopilot session (not per item).
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment autopilot)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder autopilot)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment autopilot)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder autopilot)
 ```
 
 **Case 1 — User passed an explicit mode flag** (`--dry-run`, `--urgent-first`, `--least-first`, or specific issue number):
@@ -492,8 +492,7 @@ If `current_item` is null or `phase` is "assess":
 
 Tier 0.5 — Knowledge Graph (fast ranked context):
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     kg_result=$("$KG_SCRIPT" "autopilot patterns conventions domain" --top 10 --threshold 0.3 2>/dev/null)
     # Surfaces: past bug patterns, conventions, domain rules — all ranked
@@ -617,12 +616,12 @@ Before touching any code, evaluate the work item:
 - No test suite exists for the area → flag it, write tests first
 - Issue requirements are vague (no acceptance criteria, no reproduction steps) → STOP, ask for clarification
 
-**Arth Decisions score source (`autopilot_classify`, Phase 2 — never prompts, in any mode).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the manual 0–3 scoring above decides, no Arth Decisions command runs, no scratch file is written). Otherwise write the item, the plan tasks and the predicted files, then ask ONE command (contract `skills/_lib/decisions-guard.md` §11; question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/autopilot/classify.json`, which lists the shared rubric `skills/_lib/decisions/shared/risk-rubric.json` — the four Scores above as named levels + nouls `requires_migration`, `touches_auth_or_payment_webhook`, `requirements_vague`):
+**Arth Decisions score source (`autopilot_classify`, Phase 2 — never prompts, in any mode).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the manual 0–3 scoring above decides, no Arth Decisions command runs, no scratch file is written). Otherwise write the item, the plan tasks and the predicted files, then ask ONE command (contract `skills/_lib/decisions-guard.md` §11; question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/autopilot/classify.json`, which lists the shared rubric `skills/_lib/decisions/shared/risk-rubric.json` — the four Scores above as named levels + nouls `requires_migration`, `touches_auth_or_payment_webhook`, `requirements_vague`):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 AP_FILES_JSON=$(cat "$DECISIONS_TMP/files.json")
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" autopilot_classify --mode "$DECISIONS_MODE_RESOLVED" --skill autopilot --step 2 --item "$DECISIONS_TMP/item.md" $AP_PLAN_ARG --files "$AP_FILES_JSON" --area-has-tests "$AP_AREA_HAS_TESTS" $AP_MIGRATION_FLAG $AP_AUTH_FLAG)
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" autopilot_classify --mode "$DECISIONS_MODE_RESOLVED" --skill autopilot --step 2 --item "$DECISIONS_TMP/item.md" $AP_PLAN_ARG --files "$AP_FILES_JSON" --area-has-tests "$AP_AREA_HAS_TESTS" $AP_MIGRATION_FLAG $AP_AUTH_FLAG)
 AP_DECISIONS_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 AP_DECISIONS_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 AP_DECISIONS_OVERRIDES=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^overrides=//p')
@@ -770,7 +769,7 @@ before each agent spawn run ONE trivial command (single binary — a compound
 block trips the Bash guard):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" route implementation "<item summary>"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" route implementation "<item summary>"
 ```
 
 (type_hint `implementation` for build agents, `testing` for QA spawns.)
@@ -778,7 +777,7 @@ Non-empty output (`model=... effort=... decision_id=...`) → use that model +
 effort for the spawn instead of the Sonnet defaults above and record the
 `decision_id` with the item's state. When the item concludes (PR opened, or
 item abandoned), report best-effort with ONE trivial command:
-`bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" outcome <decision_id> <true|false> [overridden true|false]`
+`bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" outcome <decision_id> <true|false> [overridden true|false]`
 — `true` when the item landed cleanly, `false` on failure/abandonment;
 `overridden true` only when a router decision was returned but a different
 model was deliberately used. Empty output (router unset, unreachable, denied,
@@ -1098,9 +1097,9 @@ last criterion before the next item starts.
 0b. **Arth Decisions outcomes (`autopilot_classify` + `pr_triage`).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this step entirely — today's behaviour. Otherwise two back-fills, shadow exactly as enforce, each grounded in an event that already happened (US-10):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome autopilot_classify --ids "$AP_DECISIONS_IDS" --shipped-unassisted "$AP_SHIPPED_UNASSISTED"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome autopilot_classify --ids "$AP_DECISIONS_IDS" --shipped-unassisted "$AP_SHIPPED_UNASSISTED"
 REVIEW_DECISION_RAW=$(gh pr view "$PR_NUMBER" --json reviewDecision --jq '.reviewDecision // ""')
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome pr_triage --pr "$PR_NUMBER" --review-decision "$REVIEW_DECISION"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome pr_triage --pr "$PR_NUMBER" --review-decision "$REVIEW_DECISION"
 ```
 
 - `AP_DECISIONS_IDS` is `risk.decisions.decision_ids` from the state file (this item's Phase 2 ids; absent or `{}` → skip the first call). `AP_SHIPPED_UNASSISTED` is `true` when `risk.decisions.human_intervention` is `false` — the item reached this step without a "Stop and ask"/"Refuse" band or any other wait for human input beyond Phase 8's mandatory merge gate — else `false`.
@@ -1144,8 +1143,7 @@ Append to `.claude/knowledge/skills/autopilot.md` (via the state helper):
 
 Also write to knowledge graph:
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_WRITE" ]; then
     # Write the reusable pattern to KG so other skills benefit too
     "$KG_WRITE" convention "{pattern}" "autopilot"
@@ -1159,7 +1157,7 @@ Only write when there's something non-obvious to record. Don't log routine succe
 3. **Conditional tech-debt audit** (after 3+ items completed):
 
 ```bash
-ITEMS_COMPLETED=$(python3 -c "
+ITEMS_COMPLETED=$(python3 -I -c "
 import json
 try:
     with open('.claude/.workflow-state.json') as f:
@@ -1170,7 +1168,7 @@ except:
 " 2>/dev/null || echo 0)
 
 CONFIG=".claude/tech-debt-config.json"
-TRIGGER_DISABLED=$(python3 -c "
+TRIGGER_DISABLED=$(python3 -I -c "
 import json, sys
 try:
     with open('$CONFIG') as f:
@@ -1239,7 +1237,7 @@ If it does AND `autopilot_active == true` in `.claude/.workflow-state.json`:
 
 ```bash
 # Parse the suggested_rerun field
-VERIFIER_JSON=$(echo "$verifier_output" | python3 -c "
+VERIFIER_JSON=$(echo "$verifier_output" | python3 -I -c "
 import sys, re, json
 text = sys.stdin.read()
 # Extract the first {...} block that contains 'completion_verifier'

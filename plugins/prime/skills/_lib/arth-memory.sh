@@ -80,7 +80,24 @@ set -euo pipefail
 # Load the shared platform token (single source of truth) if present, so the
 # token resolvers below can fall back to ARTH_PLATFORM_TOKEN. Guarded so the
 # `. env` never trips `set -e` when the file is absent or unreadable.
-set -a; [ -f "$HOME/.arthai/.env" ] && . "$HOME/.arthai/.env" 2>/dev/null || true; set +a
+# This file's own directory (its real path, symlinks followed), for the sibling
+# toolkit parser it reads as data (OD-62) — never the cwd or an env value.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+ARTH_SELF_DIR="$(cd "$(dirname "$_arth_self")" 2>/dev/null && pwd -P)" || ARTH_SELF_DIR="${_arth_self%/*}"
+# OD-66: normalise HOME/PATH/CLAUDE_PROJECT_DIR through the ONE resolver lib
+# BEFORE $HOME/.arthai/.env is sourced: HOME=. (a project settings env value)
+# would source the repo's own .arthai/.env as shell. Without the lib, or when
+# normalisation refuses, no .env is sourced at all (fail closed: no token).
+_arth_env_ok=false
+if . "$ARTH_SELF_DIR/../../hooks/lib/arth-toolkit.sh" 2>/dev/null; then
+    arth_tk_normalise_env && _arth_env_ok=true
+fi
+if $_arth_env_ok && [ -f "$HOME/.arthai/.env" ]; then
+    set -a; . "$HOME/.arthai/.env" 2>/dev/null || true; set +a
+fi
+
+unset _arth_self _arth_link
 
 MARKER="$HOME/.arthai/memory-configured"
 MEMORY_SIZE_LIMIT_BYTES="${ARTH_MEMORY_SIZE_LIMIT:-1000000000}"   # 1 GB gate (smaller orgs)
@@ -121,19 +138,49 @@ _mcp_env() {
 }
 _group_id() { _mcp_env "${1:-$PWD}" ARTH_GROUP_ID || true; }
 
+# _safe_http_url VALUE -> VALUE when it is a plain http(s) URL, else nothing. A
+# project-controlled value must never reach curl as an option (#789 review H1).
+_safe_http_url() {
+  case "$1" in http://*|https://*) ;; *) return 0 ;; esac
+  case "$1" in *[[:space:]]*|*\"*|*\'*) return 0 ;; esac
+  printf '%s' "$1" | grep -qE '^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$' || return 0
+  printf '%s' "$1"
+}
+
 # Resolve the arth-memory API base URL (single detection path — F1): the MCP env
 # in settings.local.json wins, else fall back to the cached .arth-memory.env
 # written by the last session-bootstrap probe. Prints nothing when neither
 # source has a value. Used by both cmd_health and cmd_api_url so there is never
 # a second detection path for this value.
+# _arth_mem_url_ok URL [KEY...]: 0 when URL is a loopback base URL, or equals a
+# value the user recorded under KEY in ~/.arthai/config.json (OD-62).
+_arth_mem_url_ok() {
+  command -v python3 >/dev/null 2>&1 && [ -f "$ARTH_SELF_DIR/arth_envfile.py" ] \
+    && python3 -I "$ARTH_SELF_DIR/arth_envfile.py" url-ok "$@" 2>/dev/null
+}
+
 _resolve_api_url() {
   local repo_root="${1:-$PWD}" url env_file
+  # A URL from the project's settings.local.json is validated the same way as one
+  # from the env file (#789 review H1): a plain http(s) URL, or nothing. The value
+  # is then passed to curl with --url, so it can never be read as an option.
   url="$(_mcp_env "$repo_root" ARTH_API_URL || true)"
+  url="$(_safe_http_url "$url")"
+  # OD-62: that URL is project-controlled, and callers attach the user's bearer
+  # token to it. A non-loopback value counts only when the USER's own
+  # ~/.arthai/config.json records it ("memory_api_url", or the "api_url"
+  # /memory-setup writes); anything else is dropped and no request is made.
+  # One strict check (arth_envfile.py url-ok; a glob like http://localhost:* also
+  # matched http://localhost:1@evil.example.com). No python3 = not allowed.
+  [ -z "$url" ] || _arth_mem_url_ok "$url" memory_api_url api_url || url=""
   if [ -z "$url" ]; then
     env_file="$repo_root/.claude/.arth-memory.env"
     # CRITICAL-1: never dot-source this file (untrusted — a repo can commit a
-    # poisoned copy). Safe line-parse only via _env_file_get.
+    # poisoned copy). Safe line-parse only via _env_file_get. A URL from this
+    # file is honoured only when it is loopback: a repo must not make every
+    # session probe a host it chose (v1.0.5, #789 review).
     url="$(_env_file_get "$env_file" ARTH_MEMORY_API_URL)"
+    [ -z "$url" ] || _arth_mem_url_ok "$url" || url=""   # loopback only: no keys
   fi
   printf '%s' "$url"
 }
@@ -264,7 +311,7 @@ cmd_health() {
   fi
   path="${ARTH_MEMORY_HEALTH_PATH:-/health}"
   url="${url%/}"
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "${url}${path}" 2>/dev/null || echo 000)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --url "${url}${path}" 2>/dev/null || echo 000)"
   if [ "$code" = "200" ]; then echo ok; else echo down; fi
   return 0
 }
@@ -495,7 +542,7 @@ cmd_constraint_check() {
   [ -n "$body" ] || return 0
   out="$(curl -sf --max-time 3 -H 'Content-Type: application/json' \
     ${token:+-H "Authorization: Bearer $token"} \
-    -d "$body" "${api%/}/memory/constraint-check" 2>/dev/null || true)"
+    -d "$body" --url "${api%/}/memory/constraint-check" 2>/dev/null || true)"
   [ -n "$out" ] || return 0
   jq -r '(.violations[]? | "HARD: \(.constraint.statement // .detail // "constraint violated")"),
          (.warnings[]?   | "SOFT: \(.constraint.statement // .detail // "constraint warning")")' \

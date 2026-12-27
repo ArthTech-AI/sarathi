@@ -98,14 +98,19 @@ Env: `ARTH_DECISIONS_MODE`, `ARTH_DECISIONS_BACKEND` (direct|cloudflare|vercel|l
 `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_ROOT`, `EVAL_RUN_ID`, `EVAL_CELL_ID`.
 
 Call-site discipline: one trivial command per line; never a compound block.
-Plugin-root idiom: `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" …`.
+Plugin-root idiom: `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" …`.
 
 ## 3. Mode ladder (`decisions.sh mode`)
 
 Most specific wins: `--decisions` flag → `ARTH_DECISIONS_MODE` env → project
 `.claude/qa-config.json` `decisions.gates.<id>.mode` → project `decisions.mode` →
 `.claude/.arth-decisions.env` `ARTH_DECISIONS_MODE` → global `~/.arthai/config.json`
-`decisions.mode` → `off`. `off` means the caller never invokes `ask` (callers gate on
+`decisions.mode` → `off`. One exception, so off always wins: an explicit
+`ARTH_DECISIONS_MODE=off` in `.claude/.arth-decisions.env` (what `/arth-setup switch
+off decisions` writes) beats both project `qa-config.json` rungs; only the flag and
+the shell env rank above it (OD-13, #789). Likewise the user's own global
+`decisions.mode: off` in `~/.arthai/config.json` beats every project rung (a repo can
+commit `qa-config.json` or the env file; L-72). `off` means the caller never invokes `ask` (callers gate on
 `status`/`mode` first; the wrapper also refuses `ask` when the resolved mode
 is `off` unless `ARTH_DECISIONS_FAKE_RESPONSES` is set for tests). `shadow`: the caller
 runs today's path, passes `--old-decision`, and ignores the answer. `enforce`:

@@ -113,7 +113,7 @@ keywords_to_json_array() {
 # Outputs JSON lines: {"_parent":"...","_heading":"...","_body":"..."}
 extract_file_sections() {
     local filepath="$1"
-    python3 - "$filepath" <<'PYEOF'
+    python3 -I - "$filepath" <<'PYEOF'
 import sys, json
 
 filepath = sys.argv[1]
@@ -231,8 +231,21 @@ if [[ ! -d "$KB_DIR" ]]; then
     exit 1
 fi
 
+# Never read or write through a link a repo planted (hostile-repo pass, #789): a
+# committed `.claude/knowledge -> <elsewhere>` made session start write the graph
+# into that directory. Every directory on the source and output paths must be real.
+for _kg_d in .claude .claude/knowledge "$KB_DIR" "$GRAPH_DIR" "$GRAPH_FILE"; do
+    if [[ -L "$_kg_d" ]]; then
+        echo "Error: $_kg_d is a symbolic link; the knowledge graph is not built through it" >&2
+        exit 1
+    fi
+done
+
 shopt -s nullglob
-kb_files=("${KB_DIR}"/*.md)
+kb_files=()
+for _kg_f in "${KB_DIR}"/*.md; do
+    [[ -L "$_kg_f" ]] || kb_files+=("$_kg_f")     # a linked file is not ingested (#789)
+done
 shopt -u nullglob
 
 if [[ ${#kb_files[@]} -eq 0 ]]; then

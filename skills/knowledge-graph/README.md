@@ -5,16 +5,22 @@ no external dependencies beyond `bash`, `jq`, and `python3`.
 
 ## Scripts
 
+The scripts live under the ONE resolved toolkit root (OD-60), never in the project:
+
+```bash
+KG="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph"
+```
+
 ### kg-ingest.sh
 
 Builds `graph.jsonl` from `.claude/knowledge/shared/*.md`.
 
 ```bash
 # Build graph (idempotent — same KB files = byte-identical output)
-.claude/skills/knowledge-graph/kg-ingest.sh
+bash "$KG"/kg-ingest.sh
 
 # Force full rebuild
-.claude/skills/knowledge-graph/kg-ingest.sh --rebuild
+bash "$KG"/kg-ingest.sh --rebuild
 ```
 
 **Output:** `.claude/knowledge/graph/graph.jsonl`
@@ -25,10 +31,10 @@ Queries the graph by keyword overlap scoring.
 
 ```bash
 # Basic query
-.claude/skills/knowledge-graph/kg-query.sh "bash script conventions"
+bash "$KG"/kg-query.sh "bash script conventions"
 
 # With options
-.claude/skills/knowledge-graph/kg-query.sh "entity registration" \
+bash "$KG"/kg-query.sh "entity registration" \
     --top 5 \
     --threshold 0.3 \
     --type domain \
@@ -60,7 +66,7 @@ Queries the graph by keyword overlap scoring.
 Appends a new node or reinforces an existing one (weight +0.1).
 
 ```bash
-.claude/skills/knowledge-graph/kg-write.sh convention \
+bash "$KG"/kg-write.sh convention \
     "Always use set -euo pipefail in bash scripts" \
     "conventions.md"
 ```

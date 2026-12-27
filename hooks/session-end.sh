@@ -5,10 +5,18 @@
 set -euo pipefail
 
 # Parse stdin
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 INPUT=$(cat)
-TRANSCRIPT_PATH=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null || echo "")
-SESSION_ID=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || echo "unknown")
-CWD=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null || echo "")
+TRANSCRIPT_PATH=$(echo "$INPUT" | arth_py -c "import sys,json; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null || echo "")
+SESSION_ID=$(echo "$INPUT" | arth_py -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || echo "unknown")
+CWD=$(echo "$INPUT" | arth_py -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null || echo "")
 
 # Skip if no working directory
 if [ -z "$CWD" ]; then
@@ -36,17 +44,17 @@ for team_dir in "$TASK_DIR"/*/; do
         TEAM_NAME=$(basename "$team_dir")
         for task_file in "$team_dir"*.json; do
             if [ -f "$task_file" ]; then
-                TASK_INFO=$(python3 -c "
+                TASK_INFO=$(arth_py -c "
 import json, sys
 try:
-    with open('$task_file') as f:
+    with open(sys.argv[1]) as f:
         t = json.load(f)
     status = t.get('status', 'unknown')
     subject = t.get('subject', 'unknown')
     if status != 'completed':
         print(f'- [{status}] {subject}')
 except: pass
-" 2>/dev/null)
+" "$task_file" 2>/dev/null)
                 if [ -n "$TASK_INFO" ]; then
                     TASKS="$TASKS\n$TASK_INFO"
                 fi
@@ -58,7 +66,7 @@ done
 # Extract last ~20 assistant messages from transcript for summary context
 RECENT_CONTEXT=""
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-    RECENT_CONTEXT=$(tail -50 "$TRANSCRIPT_PATH" 2>/dev/null | python3 -c "
+    RECENT_CONTEXT=$(tail -50 "$TRANSCRIPT_PATH" 2>/dev/null | arth_py -c "
 import sys, json
 messages = []
 for line in sys.stdin:
@@ -107,13 +115,11 @@ ENDOFSTATE
 # ── Rebuild Knowledge Graph if KB files changed during this session ──────
 # Check if any .claude/knowledge/shared/*.md files were modified
 if [ -d "$CWD/.claude/knowledge/shared" ]; then
-    # Marketplace plugin first (${CLAUDE_PLUGIN_ROOT}, or this hook's own
-    # plugin dir), then the project-local path a symlink install creates.
+    # Marketplace plugin first (${CLAUDE_PLUGIN_ROOT}), then this hook's own
+    # toolkit dir (a symlink install's .claude/hooks/../skills). Never a path
+    # under the project's .claude/ by itself: a cloned repo could plant a script.
     KG_INGEST=""
-    _kg_hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)"
-    for _kg_cand in "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/knowledge-graph/kg-ingest.sh" \
-                    "$_kg_hook_dir/../skills/knowledge-graph/kg-ingest.sh" \
-                    "$CWD/.claude/skills/knowledge-graph/kg-ingest.sh"; do
+    for _kg_cand in "$(arth_tk_path skills/knowledge-graph/kg-ingest.sh)"; do
         if [ -f "$_kg_cand" ]; then KG_INGEST="$_kg_cand"; break; fi
     done
     if [ -n "$KG_INGEST" ]; then

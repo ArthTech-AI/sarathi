@@ -231,7 +231,7 @@ Access notes: {platform details, env var file locations}
 
 ## If No CLAUDE.md Exists
 
-Create one from the `CLAUDE.md.template` — `${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.md.template` on a marketplace install, else `~/.claude-agents/templates/CLAUDE.md.template` — then populate it with scanned data.
+Create one from the `CLAUDE.md.template` — `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/templates/CLAUDE.md.template` (the one toolkit root, OD-60) — then populate it with scanned data.
 
 ## Cost
 

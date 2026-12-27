@@ -30,6 +30,16 @@
 #
 # This is sourced, not executed. If invoked directly, runs a test self-call.
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+# Sourced files have no BASH_SOURCE of their own, so use $0 when sourced.
+_arth_self="${BASH_SOURCE[0]:-$0}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
 emit_extensions_context() {
     local skill_name="${1:?usage: emit_extensions_context <skill_name>}"
     local project_dir="${CLAUDE_PROJECT_DIR:-$(pwd)}"
@@ -51,7 +61,7 @@ emit_extensions_context() {
     for candidate in \
         "$project_dir/extensions" \
         "${CLAUDE_PLUGIN_ROOT:-}/extensions" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/extensions" \
+        "$ARTH_SELF_DIR/../../extensions" \
         "$project_dir/.claude/extensions-installed" \
         "$project_dir/.agents/skills/_lib/extensions"; do
         [ -z "$candidate" ] && continue
@@ -167,7 +177,7 @@ emit_extensions_rules_json() {
     for candidate in \
         "$project_dir/extensions" \
         "${CLAUDE_PLUGIN_ROOT:-}/extensions" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/extensions" \
+        "$ARTH_SELF_DIR/../../extensions" \
         "$project_dir/.claude/extensions-installed" \
         "$project_dir/.agents/skills/_lib/extensions"; do
         [ -z "$candidate" ] && continue
@@ -262,7 +272,9 @@ emit_extensions_rules_json() {
 
 # Direct invocation for testing: `bash extensions-context.sh <skill_name>`
 # or `bash extensions-context.sh --rules-json <skill_name>` for the JSON emitter.
-if [ "${BASH_SOURCE[0]:-}" = "${0}" ]; then
+_arth_invoked="$0"; _arth_invoked_dir="${_arth_invoked%/*}"; [ "$_arth_invoked_dir" = "$_arth_invoked" ] && _arth_invoked_dir="."
+if [ "${ARTH_SELF_DIR:-}" = "$(cd "$_arth_invoked_dir" && pwd -P)" ]; then   # direct invocation (OD-54); builtins only, so an empty PATH is fine
+    unset _arth_invoked _arth_invoked_dir
     if [ "${1:-}" = "--rules-json" ]; then
         emit_extensions_rules_json "${2:-test}"
     else

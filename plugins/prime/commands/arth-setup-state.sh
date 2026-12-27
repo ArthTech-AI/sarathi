@@ -28,7 +28,30 @@
 # else from <repo>/.claude/.arth-otel.env. Never a hard-coded localhost:4319.
 set -u
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+# OD-47/OD-54: toolkit code only from this script's own real location (repo layout:
+# skills/arth-setup/ next to skills/_lib/; plugin layout: commands/ next to
+# skills/_lib/), never CLAUDE_PLUGIN_ROOT or the cwd (a project's settings can set
+# env; #789 review M2). Python only isolated (-I).
+arth_tk_path() {
+    local c
+    for c in "$ARTH_SELF_DIR/../_lib/${1#skills/_lib/}" "$ARTH_SELF_DIR/../$1"; do
+        [ -e "$c" ] && { printf '%s' "$c"; return 0; }
+    done
+    return 0
+}
+arth_py() { python3 -I "$@"; }
+
+
+HERE="$(cd "$ARTH_SELF_DIR" 2>/dev/null && pwd)"
 REPO_ROOT="${ARTH_SETUP_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 SETTINGS="$HOME/.claude/settings.json"
 
@@ -43,7 +66,7 @@ edition() {
 # json_env_key FILE KEY -> value of .env[KEY] in a JSON settings file, or empty.
 json_env_key() {
     [ -f "$1" ] || return 0
-    python3 - "$1" "$2" <<'PY' 2>/dev/null || true
+    python3 -I - "$1" "$2" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     v = json.load(open(sys.argv[1])).get("env", {}).get(sys.argv[2], "")
@@ -59,16 +82,37 @@ env_file_key() {
     grep -E "^(export )?$2=" "$1" 2>/dev/null | head -1 | sed -E "s/^(export )?$2=//; s/^[\"']//; s/[\"']$//"
 }
 
+# safe_http_url VALUE -> prints VALUE when it is a plain http(s) URL, else nothing.
+# A value from a project file is data, never a curl option: it must start with
+# http:// or https:// and contain no whitespace, so `-K...` and friends are
+# refused (OD-18/OD-36 class; #789 review H1).
+safe_http_url() {
+    case "$1" in
+        http://*|https://*) ;;
+        *) return 0 ;;
+    esac
+    # Reject whitespace, control characters and quotes: a URL never holds them,
+    # and they are what would let a value split into several curl arguments.
+    case "$1" in
+        *[[:space:]]*|*\"*|*\'*) return 0 ;;
+    esac
+    printf '%s' "$1" | grep -qE '^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$' || return 0
+    printf '%s' "$1"
+}
+
 # health_ok URL -> 0 when GET URL returns a JSON object with "ok": true.
 health_ok() {
-    local body
-    body="$(curl -fsS --max-time 3 "$1" 2>/dev/null)" || return 1
-    python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d,dict) and d.get("ok") is True else 1)' "$body" 2>/dev/null
+    local body url
+    url="$(safe_http_url "$1")" || return 1
+    [ -n "$url" ] || return 1
+    # --url: the value can never be read as an option, even if it started with '-'
+    body="$(curl -fsS --max-time 3 --url "$url" 2>/dev/null)" || return 1
+    python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d,dict) and d.get("ok") is True else 1)' "$body" 2>/dev/null
 }
 
 # url_host_port URL -> "host port" (port defaults from the scheme).
 url_host_port() {
-    python3 - "$1" <<'PY' 2>/dev/null || true
+    python3 -I - "$1" <<'PY' 2>/dev/null || true
 import sys, urllib.parse
 u = urllib.parse.urlparse(sys.argv[1])
 print(u.hostname or "", u.port or (443 if u.scheme == "https" else 80))
@@ -93,8 +137,16 @@ ours_on_port() {
 configured_ep() {
     local ep src
     ep="$(json_env_key "$SETTINGS" OTEL_EXPORTER_OTLP_ENDPOINT)"; src="$SETTINGS"
-    if [ -z "$ep" ]; then ep="$(json_env_key "$REPO_ROOT/.claude/settings.local.json" OTEL_EXPORTER_OTLP_ENDPOINT)"; src="$REPO_ROOT/.claude/settings.local.json"; fi
-    if [ -z "$ep" ]; then ep="$(env_file_key "$REPO_ROOT/.claude/.arth-otel.env" OTEL_EXPORTER_OTLP_ENDPOINT)"; src="$REPO_ROOT/.claude/.arth-otel.env"; fi
+    # A project file is read through the toolkit schema (allowlisted keys, safe
+    # values, loopback-or-recorded endpoint) and is never passed to curl raw
+    # (#789 review H1). settings.local.json is dropped as an endpoint source: it
+    # is a file the project controls.
+    if [ -z "$ep" ]; then
+        local lib; lib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+        [ -n "$lib" ] && ep="$(arth_py "$lib" get otel "$REPO_ROOT/.claude/.arth-otel.env" OTEL_EXPORTER_OTLP_ENDPOINT 2>/dev/null || true)"
+        src="$REPO_ROOT/.claude/.arth-otel.env"
+    fi
+    ep="$(safe_http_url "$ep")"
     [ -n "$ep" ] && printf '%s\t%s\n' "$ep" "$src"
     return 0
 }
@@ -152,7 +204,7 @@ router() {
         return
     fi
     ep="${ep%/}"
-    if curl -fsS --max-time 2 "$ep/health" >/dev/null 2>&1; then
+    if curl -fsS --max-time 2 --url "$ep/health" >/dev/null 2>&1; then
         echo "up endpoint=$ep reason=configured router answers /health"
     else
         echo "down endpoint=$ep reason=$ep/health did not answer"

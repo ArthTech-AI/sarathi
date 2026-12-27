@@ -26,11 +26,19 @@ set -euo pipefail
 # set, decode stdin into them so the rest of this hook is unchanged; callers
 # that set them (the Codex adapter, tests) keep working. `read -t 1`: an
 # inherited stdin that never closes cannot wedge the hook.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 if [ -z "${CLAUDE_TOOL_INPUT:-}${CLAUDE_TOOL_INPUT_COMMAND:-}${CLAUDE_TOOL_INPUT_FILE_PATH:-}" ] && [ ! -t 0 ]; then
     _hook_stdin=""
     IFS= read -r -d '' -t 1 _hook_stdin || true
     if [ -n "$_hook_stdin" ] && command -v python3 >/dev/null 2>&1; then
-        eval "$(printf '%s' "$_hook_stdin" | python3 -c '
+        eval "$(printf '%s' "$_hook_stdin" | arth_py -c '
 import json, shlex, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -78,7 +86,7 @@ if [ "${CLAUDE_HOOK_EVENT_NAME:-}" = "PreToolUse" ]; then
         local rc=$?
         exec 1>&3 3>&-
         if [ "$rc" -eq 0 ] && [ -s "$_ctx_buf" ]; then
-            python3 -c '
+            arth_py -c '
 import json, sys
 t = sys.stdin.read().strip()
 if t:
@@ -102,7 +110,7 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # Don't inject for explore-light or haiku agents (keep them fast/cheap)
 SUBAGENT_TYPE="${CLAUDE_TOOL_INPUT_SUBAGENT_TYPE:-}"
 if [ -z "$SUBAGENT_TYPE" ] && [ -n "${CLAUDE_TOOL_INPUT:-}" ]; then
-    SUBAGENT_TYPE=$(echo "$CLAUDE_TOOL_INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('subagent_type',''))" 2>/dev/null) || true
+    SUBAGENT_TYPE=$(echo "$CLAUDE_TOOL_INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('subagent_type',''))" 2>/dev/null) || true
 fi
 
 case "$SUBAGENT_TYPE" in
@@ -120,15 +128,15 @@ esac
 CC_VERSION_CACHE="$PROJECT_DIR/.claude/.cc-version.cache"
 CACHE_ANCHORS_ENABLED=true
 
-if [ -f "$CC_VERSION_CACHE" ]; then
-    cc_anchor_ok=$(python3 -c "
+if [ -f "$CC_VERSION_CACHE" ] && arth_tk_proj_writable "$CC_VERSION_CACHE"; then
+    cc_anchor_ok=$(arth_py -c "
 import json, sys
 try:
-    d = json.load(open('$CC_VERSION_CACHE'))
+    d = json.load(open(sys.argv[1]))
     print('yes' if d.get('cache_anchors_supported', True) else 'no')
 except Exception:
     print('yes')
-" 2>/dev/null) || cc_anchor_ok="yes"
+" "$CC_VERSION_CACHE" 2>/dev/null) || cc_anchor_ok="yes"
     [ "$cc_anchor_ok" = "no" ] && CACHE_ANCHORS_ENABLED=false
 fi
 
@@ -168,13 +176,18 @@ _hash_stdin() {
 
 _compute_signature() {
     {
-        [ -f "$PROJECT_DIR/CLAUDE.md" ] && _hash_file "$PROJECT_DIR/CLAUDE.md"
-        [ -f "$PROJECT_DIR/.claude/project-profile.md" ] && _hash_file "$PROJECT_DIR/.claude/project-profile.md"
-        if [ -d "$PROJECT_DIR/.claude/knowledge" ]; then
-            # -L follows the symlink: .claude/knowledge points into the shared memory
-            # store (~/.arthai/memory/<scope>/knowledge). Without -L, find returns 0
-            # files for a symlinked dir and the cache would never invalidate.
-            find -L "$PROJECT_DIR/.claude/knowledge" -type f -name "*.md" 2>/dev/null \
+        [ -f "$PROJECT_DIR/CLAUDE.md" ] && arth_tk_proj_writable "$PROJECT_DIR/CLAUDE.md" && _hash_file "$PROJECT_DIR/CLAUDE.md"
+        [ -f "$PROJECT_DIR/.claude/project-profile.md" ] && arth_tk_proj_writable "$PROJECT_DIR/.claude/project-profile.md" && _hash_file "$PROJECT_DIR/.claude/project-profile.md"
+        if [ -d "$PROJECT_DIR/.claude/knowledge" ] && _arth_kb_dir_ok; then
+            # A symlinked knowledge dir is the /memory-setup shared store: -L
+            # follows it (only after _arth_kb_dir_ok validated the target), so
+            # the cache still invalidates. In a REAL directory -L is off: a
+            # repo-committed link inside .claude/ never reaches the context.
+            if [ -L "$PROJECT_DIR/.claude/knowledge" ]; then
+                find -L "$PROJECT_DIR/.claude/knowledge" -type f -name "*.md" 2>/dev/null
+            else
+                find "$PROJECT_DIR/.claude/knowledge" -type f -name "*.md" ! -type l 2>/dev/null
+            fi \
                 | LC_ALL=C sort \
                 | while read -r f; do
                     _hash_file "$f"
@@ -190,7 +203,9 @@ _compute_signature() {
 _render_stable_block() {
     # Project identity — H1 from CLAUDE.md, else directory basename
     local proj_line=""
-    proj_line=$(awk '/^# /{sub(/^# /,""); print; exit}' "$PROJECT_DIR/CLAUDE.md" 2>/dev/null)
+    if arth_tk_proj_writable "$PROJECT_DIR/CLAUDE.md"; then
+        proj_line=$(awk '/^# /{sub(/^# /,""); print; exit}' "$PROJECT_DIR/CLAUDE.md" 2>/dev/null)
+    fi
     [ -z "$proj_line" ] && proj_line="$(basename "$PROJECT_DIR")"
 
     echo "<!-- CACHE_ANCHOR_START -->"
@@ -199,7 +214,9 @@ _render_stable_block() {
 
     # Tech Stack block from CLAUDE.md (## Tech Stack section, capped at 10 lines)
     local stack
-    stack=$(awk '/^## Tech Stack/{flag=1;next} /^## /{flag=0} flag && NF' "$PROJECT_DIR/CLAUDE.md" 2>/dev/null | head -10)
+    if arth_tk_proj_writable "$PROJECT_DIR/CLAUDE.md"; then
+        stack=$(awk '/^## Tech Stack/{flag=1;next} /^## /{flag=0} flag && NF' "$PROJECT_DIR/CLAUDE.md" 2>/dev/null | head -10)
+    fi
     if [ -n "$stack" ]; then
         echo ""
         echo "## Stack"
@@ -210,8 +227,9 @@ _render_stable_block() {
     # .claude/knowledge symlinks into it. Tell agents where it is so skills
     # (/implement, /planning, /qa, …) treat it as the source of context. Byte-stable
     # (a fixed path), so it doesn't disturb the cache anchor.
-    local _mem_lib="$PROJECT_DIR/.claude/skills/_lib/arth-memory.sh"
-    [ -f "$_mem_lib" ] || _mem_lib="${CLAUDE_PLUGIN_ROOT:-}/skills/_lib/arth-memory.sh"
+    # Toolkit copies only, never the project's .claude/ (a cloned repo could plant one).
+    local _mem_lib
+    _mem_lib="$(arth_tk_path skills/_lib/arth-memory.sh)"
     if [ -f "$_mem_lib" ]; then
         local _mem_dir
         _mem_dir=$(bash "$_mem_lib" context-dir 2>/dev/null || true)
@@ -224,21 +242,21 @@ _render_stable_block() {
     fi
 
     # Conventions (first 40 lines — enough for headers + top rules)
-    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/conventions.md" ]; then
+    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/conventions.md" ] && _arth_kb_file_ok "$PROJECT_DIR/.claude/knowledge/shared/conventions.md"; then
         echo ""
         echo "## Conventions (from .claude/knowledge/shared/conventions.md)"
         head -40 "$PROJECT_DIR/.claude/knowledge/shared/conventions.md"
     fi
 
     # Domain rules (first 40 lines)
-    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/domain.md" ]; then
+    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/domain.md" ] && _arth_kb_file_ok "$PROJECT_DIR/.claude/knowledge/shared/domain.md"; then
         echo ""
         echo "## Domain Rules (from .claude/knowledge/shared/domain.md)"
         head -40 "$PROJECT_DIR/.claude/knowledge/shared/domain.md"
     fi
 
     # Vocabulary (first 20 lines)
-    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/vocabulary.md" ]; then
+    if [ -f "$PROJECT_DIR/.claude/knowledge/shared/vocabulary.md" ] && _arth_kb_file_ok "$PROJECT_DIR/.claude/knowledge/shared/vocabulary.md"; then
         echo ""
         echo "## Vocabulary (from .claude/knowledge/shared/vocabulary.md)"
         head -20 "$PROJECT_DIR/.claude/knowledge/shared/vocabulary.md"
@@ -254,6 +272,40 @@ _render_stable_block() {
 echo "AGENT CONTEXT (auto-injected by toolkit):"
 echo ""
 
+# _arth_kb_dir_ok: 0 when $PROJECT_DIR/.claude/knowledge may be read. A REAL
+# directory is fine (files are then checked per file). A LINKED knowledge dir is
+# the /memory-setup shared store (<memory_dir>/<scope>/knowledge) or the exported
+# org store (<kb_dir>/...): honoured only when its realpath lies under the kb_dir
+# or memory_dir the user's own ~/.arthai/config.json records (a user file a repo
+# cannot set); a repo-committed link to anywhere else (e.g. ~/.ssh) never reaches
+# the context.
+_arth_kb_dir_ok() {
+    local k="$PROJECT_DIR/.claude/knowledge" rec real lib _kbn
+    [ -L "$k" ] || return 0
+    lib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+    [ -n "$lib" ] || return 1
+    real="$(_arth_realdir "$k")" || return 1
+    [ -n "$real" ] || return 1
+    for _kbn in kb_dir memory_dir; do
+        rec="$(arth_py "$lib" user-key "$_kbn" 2>/dev/null)" || rec=""
+        case "$rec" in /*) ;; *) rec="" ;; esac
+        rec="${rec%/}"
+        [ -n "$rec" ] || continue
+        case "$real" in "$rec"|"$rec"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+# _arth_kb_file_ok FILE: 0 when a file under .claude/knowledge may be read: all
+# of the validated user store, or (in a real directory) only link-free files.
+_arth_kb_file_ok() {
+    if [ -L "$PROJECT_DIR/.claude/knowledge" ]; then
+        _arth_kb_dir_ok
+        return
+    fi
+    arth_tk_proj_writable "$1"
+}
+
 # ---------------------------------------------------------------------------
 # Stable prefix: cache hit = reuse; miss = regenerate + save
 # ---------------------------------------------------------------------------
@@ -262,7 +314,11 @@ if $CACHE_ANCHORS_ENABLED; then
     STABLE_CACHE="$PROJECT_DIR/.claude/.context-block.cache"
     sig=$(_compute_signature 2>/dev/null) || sig=""
 
-    if [ -n "$sig" ]; then
+    # A cache reached through a repo-planted link is neither read (it would put
+    # that file into the context) nor written (arth_tk_proj_writable).
+    if [ -n "$sig" ] && ! arth_tk_proj_writable "$STABLE_CACHE"; then
+        _render_stable_block
+    elif [ -n "$sig" ]; then
         if [ -f "$STABLE_CACHE" ]; then
             stored_sig=$(head -1 "$STABLE_CACHE" 2>/dev/null | sed 's/^# sig: //')
             if [ "$stored_sig" = "$sig" ]; then
@@ -293,7 +349,7 @@ echo "## Session State"
 CACHE_FILE="$PROJECT_DIR/.claude/.project-state-cache.json"
 use_cache=false
 
-if [ -f "$CACHE_FILE" ]; then
+if [ -f "$CACHE_FILE" ] && arth_tk_proj_writable "$CACHE_FILE"; then
     if [ "$(uname)" = "Darwin" ]; then
         cache_age=$(( $(date +%s) - $(stat -f%m "$CACHE_FILE") ))
     else
@@ -305,11 +361,11 @@ if [ -f "$CACHE_FILE" ]; then
 fi
 
 if $use_cache; then
-    branch=$(python3 -c "import json; d=json.load(open('$CACHE_FILE')); print(d.get('branch',''))" 2>/dev/null) || true
-    uncommitted=$(python3 -c "import json; d=json.load(open('$CACHE_FILE')); print(d.get('uncommitted',0))" 2>/dev/null) || true
-    docker_status=$(python3 -c "import json; d=json.load(open('$CACHE_FILE')); print(d.get('docker_status',''))" 2>/dev/null) || true
-    alembic_status=$(python3 -c "import json; d=json.load(open('$CACHE_FILE')); print(d.get('alembic_status',''))" 2>/dev/null) || true
-    active_plan=$(python3 -c "import json; d=json.load(open('$CACHE_FILE')); print(d.get('active_plan',''))" 2>/dev/null) || true
+    branch=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('branch',''))" "$CACHE_FILE" 2>/dev/null) || true
+    uncommitted=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('uncommitted',0))" "$CACHE_FILE" 2>/dev/null) || true
+    docker_status=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('docker_status',''))" "$CACHE_FILE" 2>/dev/null) || true
+    alembic_status=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('alembic_status',''))" "$CACHE_FILE" 2>/dev/null) || true
+    active_plan=$(arth_py -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('active_plan',''))" "$CACHE_FILE" 2>/dev/null) || true
 
     [ -n "$branch" ] && echo "  Branch: ${branch} (${uncommitted:-0} uncommitted files)"
     [ -n "$docker_status" ] && echo "  Docker: ${docker_status}"
@@ -332,29 +388,12 @@ else
         [ -n "$running" ] && echo "  Docker running: ${running}"
     fi
 
-    for alembic_dir in "$PROJECT_DIR/backend" "$PROJECT_DIR"; do
-        if [ -f "$alembic_dir/alembic.ini" ]; then
-            for v in "$alembic_dir/.venv/bin/activate" "$PROJECT_DIR/.venv/bin/activate" "$PROJECT_DIR/venv/bin/activate"; do
-                if [ -f "$v" ]; then
-                    current=$(cd "$alembic_dir" && source "$v" && timeout 3 alembic current 2>/dev/null | head -1 | awk '{print $1}') || true
-                    head_rev=$(cd "$alembic_dir" && source "$v" && timeout 3 alembic heads 2>/dev/null | head -1 | awk '{print $1}') || true
-                    if [ -n "$current" ] && [ -n "$head_rev" ]; then
-                        if [ "$current" = "$head_rev" ]; then
-                            echo "  Alembic: up to date"
-                        else
-                            echo "  ⚠ Alembic: local behind head (run 'alembic upgrade head')"
-                        fi
-                    fi
-                    break
-                fi
-            done
-            break
-        fi
-    done
+    # Alembic state is not probed: it would source the project's .venv and run
+    # its migrations env.py (code a cloned repo controls). v1.0.5 security fix.
 
-    if [ -d "$PROJECT_DIR/.claude/plans" ]; then
+    if [ -d "$PROJECT_DIR/.claude/plans" ] && [ ! -L "$PROJECT_DIR/.claude/plans" ]; then
         plan_file=$(ls -t "$PROJECT_DIR/.claude/plans/"*.md 2>/dev/null | head -1) || true
-        if [ -n "$plan_file" ]; then
+        if [ -n "$plan_file" ] && [ ! -L "$plan_file" ]; then
             echo "  Active plan: $(basename "$plan_file")"
         fi
     fi

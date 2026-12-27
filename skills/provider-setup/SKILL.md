@@ -31,8 +31,8 @@ hand-writes proxy config or catalog rows.
 
 ```bash
 CFG="$HOME/.arthai/config.json"
-STACK=$(python3 -c "import json;print(json.load(open('$CFG')).get('stack',''))" 2>/dev/null || echo "")
-POSTURE=$(python3 -c "import json;print(json.load(open('$CFG')).get('posture',''))" 2>/dev/null || echo "")
+STACK=$(python3 -I -c "import json;print(json.load(open('$CFG')).get('stack',''))" 2>/dev/null || echo "")
+POSTURE=$(python3 -I -c "import json;print(json.load(open('$CFG')).get('posture',''))" 2>/dev/null || echo "")
 ```
 
 - `STACK` present → **skip the stack question entirely** (it was answered in
@@ -56,13 +56,9 @@ never printed as a table to the user.
 
 ```bash
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-PRV="${CLAUDE_PLUGIN_ROOT}/scripts/provider-registry.sh"
-[ -x "$PRV" ] || PRV="$HOME/.claude-agents/scripts/provider-registry.sh"
-[ -x "$PRV" ] || PRV="$REPO_ROOT/scripts/provider-registry.sh"
+PRV="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/provider-registry.sh"
 # The terminal-side key helper — the user runs it, this skill only prints the command.
-KEYS_SH="${CLAUDE_PLUGIN_ROOT}/scripts/arth-keys.sh"
-[ -f "$KEYS_SH" ] || KEYS_SH="$HOME/.claude-agents/scripts/arth-keys.sh"
-[ -f "$KEYS_SH" ] || KEYS_SH="$REPO_ROOT/scripts/arth-keys.sh"
+KEYS_SH="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/arth-keys.sh"
 
 # 1. Local runtimes — detect-first: probe BEFORE offering anything (≤3s).
 OLLAMA_UP=$(curl -fsS --max-time 3 http://localhost:11434/v1/models >/dev/null 2>&1 && echo up || echo down)
@@ -168,8 +164,6 @@ a non-echoing `read -rs`:
    ```bash
    echo "In a separate terminal, run (input is hidden there):"
    echo "  bash \"$KEYS_SH\" set $AUTH_ENV"
-   echo "  # symlink install: bash ~/.claude-agents/scripts/arth-keys.sh set $AUTH_ENV"
-   echo "  # plugin install:  bash \"${CLAUDE_PLUGIN_ROOT}/scripts/arth-keys.sh\" set $AUTH_ENV"
    echo "  # several keys at once: bash \"$KEYS_SH\" wizard $AUTH_ENV"
    ```
 3. Ask **one** question and wait (a CONTRACT — ask it as written, in every
@@ -469,14 +463,12 @@ the provider. Single posture only — under `posture: central` skip this step
 (nothing local is wired; the proposal is the output).
 
 ```bash
-PROXY_SH="${CLAUDE_PLUGIN_ROOT}/scripts/arth-proxy.sh"
-[ -f "$PROXY_SH" ] || PROXY_SH="$HOME/.claude-agents/scripts/arth-proxy.sh"
-[ -f "$PROXY_SH" ] || PROXY_SH="$REPO_ROOT/scripts/arth-proxy.sh"
+PROXY_SH="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/arth-proxy.sh"
 LANE_MODEL="$PROVIDER/$MODEL_ID"          # e.g. kimi-k2-fireworks/accounts/fireworks/models/kimi-k2p7-code
 
 bash "$PROXY_SH" start                     # plain background process; idempotent; waits for /health
 E2E=$(bash "$PROXY_SH" verify "$LANE_MODEL")   # ONE real request THROUGH the router: tool call + tool_result turn
-E2E_OK=$(printf '%s' "$E2E" | python3 -c 'import json,sys; r=json.load(sys.stdin); print("yes" if r["ok"] else "no:" + str(r.get("reason")))')
+E2E_OK=$(printf '%s' "$E2E" | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print("yes" if r["ok"] else "no:" + str(r.get("reason")))')
 ```
 
 - `E2E_OK` is not `yes` → the lane is **not wired**. Print one honest line
@@ -561,9 +553,7 @@ Remind: env vars load in **new** sessions.
 ## Step 6: `off` — reversible, surgical
 
 ```bash
-PROXY_SH="${CLAUDE_PLUGIN_ROOT}/scripts/arth-proxy.sh"
-[ -f "$PROXY_SH" ] || PROXY_SH="$HOME/.claude-agents/scripts/arth-proxy.sh"
-[ -f "$PROXY_SH" ] || PROXY_SH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/arth-proxy.sh"
+PROXY_SH="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/arth-proxy.sh"
 bash "$PROXY_SH" settings remove    # takes out EXACTLY the two env keys it added, restoring prior values; a key
                                     # the user changed since is left alone and reported. Never clobbers the file.
 bash "$PROXY_SH" stop               # the router process; no-op when it is not running

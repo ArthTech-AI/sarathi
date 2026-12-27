@@ -1,13 +1,21 @@
 #!/bin/bash
 # PostToolUse: compare shared spec body with its recorded hash; read-only.
 set -euo pipefail
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 INPUT=$(cat)
 # Claude Code shows a PostToolUse hook's plain stdout to the user only; the
 # model sees hookSpecificOutput.additionalContext (verified live, 2.1.332).
-_drift_event="$(printf '%s' "$INPUT" | python3 -c 'import json,sys
+_drift_event="$(printf '%s' "$INPUT" | arth_py -c 'import json,sys
 try: print(json.load(sys.stdin).get("hook_event_name") or "")
 except Exception: print("")' 2>/dev/null || true)"
-_drift_out="$(python3 - 3<<<"$INPUT" <<'PY'
+_drift_out="$(arth_py - 3<<<"$INPUT" <<'PY'
 import hashlib, json, os, re, sys
 from pathlib import Path
 try:
@@ -47,7 +55,7 @@ PY
 )"
 [ -n "$_drift_out" ] || exit 0
 if [ "$_drift_event" = "PostToolUse" ]; then
-    printf '%s' "$_drift_out" | python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": sys.stdin.read().strip()}}))'
+    printf '%s' "$_drift_out" | arth_py -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": sys.stdin.read().strip()}}))'
 else
     printf '%s\n' "$_drift_out"
 fi

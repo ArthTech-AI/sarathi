@@ -33,12 +33,13 @@ Least privilege (#783 review): only toolkit STATE paths are writable —
   .claude/knowledge/  .claude/agents/  .claude/skills/  .claude/monitors/
   .claude/specs/  .claude/plans/  .claude/qa-knowledge/  .claude/okf/
   .claude/session-state/  .claude/wikis/  .claude/shared/
-  .claude/.goals/
+  .claude/.goals/  .claude/findings/
 Claude Code's own config (.claude/settings*.json, .claude/hooks/), .git/,
 CLAUDE.md, .mcp.json, .claude/skills/_lib/ (toolkit code) and every other path are
-refused: those stay interactive. So are files a hook or install.sh SOURCES as shell
-(.claude/.arth-*.env, .claude/.claude-agents.conf) and .claude/extensions/ (compliance
-waivers need a person): #785 security review. A project root equal to $HOME is
+refused: those stay interactive. So are the toolkit env files (.claude/.arth-*.env,
+.claude/.claude-agents.conf; their only writer is env-write.py, which validates every
+key and value) and .claude/extensions/ (compliance waivers need a person): #785
+security review. A project root equal to $HOME is
 refused (it would make ~/.claude the target).
 
 Refused (exit 3): a path outside the project, not in the allowlist, a symlink
@@ -83,6 +84,7 @@ ALLOWED_DIRS = (
     ".claude/wikis/",           # /wiki-knowledge-base
     ".claude/shared/",          # /share
     ".claude/.goals/",          # /goal
+    ".claude/findings/",        # /security-review, /adversarial-pr-review, /red-team-security-review
 )
 
 
@@ -275,14 +277,36 @@ def ensure_dir(path):
     checked(path, allow_dir=True)
 
 
+def _provenance(op, path):
+    """Goal/workflow state is trusted by the hooks only when this user's toolkit
+    wrote it (OD-47): record (or drop) the per-user marker after every write."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_arth_envfile", os.path.join(os.path.dirname(os.path.abspath(__file__)), "arth_envfile.py"))
+        ef = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ef)
+    except Exception:          # noqa: BLE001 - no marker means "not trusted" (fail-secure)
+        return
+    root = project_root()
+    if op == "remove":
+        ef.state_unmark(root, path)
+    else:
+        ef.state_mark(root, path)
+
+
 def main(argv):
     one = {"file": write_file, "append": append_file, "remove": remove_file,
            "ensure-dir": ensure_dir}
     if len(argv) == 3 and argv[1] in one:
         one[argv[1]](argv[2])
+        if argv[1] != "ensure-dir":
+            _provenance(argv[1], argv[2])
         return 0
     if len(argv) == 4 and argv[1] == "rename":
         rename_file(argv[2], argv[3])
+        _provenance("remove", argv[2])
+        _provenance("file", argv[3])
         return 0
     print("usage: state-write.py file|append|remove PATH | rename SRC DST"
           " | ensure-dir DIR", file=sys.stderr)

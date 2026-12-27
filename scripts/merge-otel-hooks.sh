@@ -18,7 +18,17 @@
 set -euo pipefail
 
 # Resolve toolkit root from this script's location
-TOOLKIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
+TOOLKIT_ROOT="$ARTH_SELF_DIR/.."
 HOOK_DEFS="$TOOLKIT_ROOT/hook-defs.json"
 OTEL_HOOK_SRC="$TOOLKIT_ROOT/hooks/otel-telemetry.sh"
 
@@ -100,7 +110,7 @@ if [ ! -f "$SETTINGS" ]; then
 fi
 
 # Validate JSON is parseable before we touch it
-if ! python3 -c "import json; json.load(open('$SETTINGS'))" 2>/dev/null; then
+if ! python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' "$SETTINGS" 2>/dev/null; then
     err "settings.json is not valid JSON: $SETTINGS"
     err "fix manually or restore from backup before re-running"
     exit 4
@@ -114,7 +124,7 @@ TMP_SETTINGS="$(mktemp)"
 # shellcheck disable=SC2064
 trap "rm -f '$TMP_SETTINGS'" EXIT
 
-python3 - "$HOOK_DEFS" "$SETTINGS" "$TMP_SETTINGS" <<'PY'
+python3 -I - "$HOOK_DEFS" "$SETTINGS" "$TMP_SETTINGS" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -199,7 +209,7 @@ if [ $merge_exit -ne 0 ]; then
 fi
 
 # Validate the tmp file is still valid JSON
-if ! python3 -c "import json; json.load(open('$TMP_SETTINGS'))" 2>/dev/null; then
+if ! python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' "$TMP_SETTINGS" 2>/dev/null; then
     err "merged settings produced invalid JSON; refusing to overwrite"
     exit 4
 fi

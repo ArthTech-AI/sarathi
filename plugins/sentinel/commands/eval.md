@@ -52,8 +52,7 @@ Substitution Protocol and model-policy spawn lookups do not apply here.
 Resolve the engine path once:
 
 ```bash
-EVAL="$HOME/.claude-agents/scripts/eval-runner.sh"
-[ -x "$EVAL" ] || EVAL="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/eval-runner.sh"
+EVAL="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/scripts/eval-runner.sh"
 ```
 
 ## Wizard (bare `/eval`) — at most 4 questions, ceiling last

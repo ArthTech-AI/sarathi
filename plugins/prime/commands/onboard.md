@@ -24,7 +24,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -127,7 +127,7 @@ HAS_PROFILE=false
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf '%s\n' "$CURRENT_SHA" | python3 -I "$LIB" file "$ROOT/.claude/.toolkit-last-seen-sha"
 ```
 
@@ -209,6 +209,37 @@ curl -sf {URL}{Health} -o /dev/null -w "%{http_code}" # health endpoint
 curl -sf {URL}{Health} -o /dev/null -w "%{http_code}" # health endpoint only
 ```
 
+**Alembic migration status: ask first (OD-48).** Checking it sources the project's
+virtualenv and runs alembic, which runs the project's own `env.py`. The session-start
+hooks no longer do this (v1.0.5 security fix, OD-20). `/onboard` does it only after
+asking, every time, including when a greeting auto-routed here. When an `alembic.ini`
+exists (`backend/alembic.ini` or `./alembic.ini`), ask with AskUserQuestion — CONTRACT:
+
+- Question: "Check migrations? This runs this project's code (.venv, alembic)."
+- Options: "No, skip" (first, the default) · "Yes, run it"
+
+Only on "Yes, run it", run (from the project root):
+
+```bash
+for d in backend .; do
+  [ -f "$d/alembic.ini" ] || continue
+  for v in "$d/.venv/bin/activate" .venv/bin/activate venv/bin/activate; do
+    [ -f "$v" ] || continue
+    current=$(cd "$d" && . "$OLDPWD/$v" 2>/dev/null && alembic current 2>/dev/null | head -1 | awk '{print $1}')
+    head_rev=$(cd "$d" && . "$OLDPWD/$v" 2>/dev/null && alembic heads 2>/dev/null | head -1 | awk '{print $1}')
+    if [ -n "$current" ] && [ -n "$head_rev" ]; then
+      [ "$current" = "$head_rev" ] && echo "Alembic: up to date" || echo "⚠ Alembic: local behind head (run 'alembic upgrade head')"
+    fi
+    break
+  done
+  break
+done
+```
+
+On "No, skip", or when the question can't be asked (an unattended run), print
+`Migrations: not checked (it runs project code). Run 'alembic current' yourself.` and
+move on. Show a behind-head result in **🔴 Fix first**.
+
 **Fallback**: If no `## Environments` section exists in CLAUDE.md (project not yet calibrated), fall back to basic checks:
 ```bash
 docker ps --format '{{.Names}} {{.Status}}'   # container health
@@ -241,7 +272,7 @@ BASELINE=".claude/knowledge/shared/tech-debt-baseline.md"
 CONFIG=".claude/tech-debt-config.json"
 
 # Check if onboard trigger is enabled
-TRIGGER_DISABLED=$(python3 -c "
+TRIGGER_DISABLED=$(python3 -I -c "
 import json, sys
 try:
     with open('$CONFIG') as f:
@@ -252,7 +283,7 @@ except:
 " 2>/dev/null || echo "no")
 
 if [ "$TRIGGER_DISABLED" = "no" ] && [ -f "$BASELINE" ]; then
-    BASELINE_AGE_DAYS=$(python3 -c "
+    BASELINE_AGE_DAYS=$(python3 -I -c "
 import os, time, re
 try:
     mtime = os.path.getmtime('$BASELINE')

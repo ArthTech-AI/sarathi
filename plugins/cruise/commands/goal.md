@@ -23,7 +23,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -199,12 +199,11 @@ entries terse — append, don't rewrite.
 
 ### Knowledge graph (if enabled)
 
-If `kg-write.sh` exists (plugin: `${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/`, symlink install: `.claude/skills/knowledge-graph/`), also push reusable
+If `kg-write.sh` exists (under the one toolkit root, OD-60), also push reusable
 patterns to the KG so other skills benefit:
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_WRITE" ] && "$KG_WRITE" pattern "<terse insight>" "goal"
 ```
 
@@ -445,7 +444,7 @@ Track every spawned agent in `current.json` under `agents[]`:
   completion report — verify the worktree before acting.
 - **Routing outcome (only when the lane's `agents[]` entry has a
   `decision_id`):** when the lane lands, or on takeover/abandonment, run ONE
-  trivial command: `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" outcome
+  trivial command: `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" outcome
   <decision_id> <true|false> [overridden true|false]` — `true` on a clean
   landing, `false` on takeover/abandonment; pass `overridden true` only when a
   router decision was returned but a different model was deliberately used.
@@ -607,9 +606,9 @@ rung of the 3-rung ladder (full contract: `skills/_lib/arth-memory-tier05.md`).
 Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to the ranked-context fallback below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to the ranked-context fallback below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to the ranked-context fallback below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -623,13 +622,12 @@ through to the kg-query call below, unchanged.
 On success: prepend the result under `## Compiled Memory Context
 (arth-memory)`, `[mem:…]` citation tokens preserved verbatim.
 
-If `kg-query.sh` exists (plugin: `${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/`, symlink install: `.claude/skills/knowledge-graph/`), also pull ranked
+If `kg-query.sh` exists (under the one toolkit root, OD-60), also pull ranked
 context (fallback rung — fires when arth-memory is absent, unhealthy, or
 returned nothing above):
 
 ```bash
-KG_QUERY="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_QUERY" ] || KG_QUERY=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_QUERY="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_QUERY" ] && "$KG_QUERY" "<objective keywords>" --top 8 --threshold 0.3
 ```
 
@@ -874,7 +872,7 @@ before each Task spawn run ONE trivial command (single binary — a compound
 block trips the Bash guard):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" route implementation "<lane task summary>"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" route implementation "<lane task summary>"
 ```
 
 (type_hint `implementation` for build lanes, `research` for scouting spawns.)
@@ -1048,8 +1046,7 @@ When the user confirms PR was created (or explicitly closes the goal):
 5. **Knowledge graph write-back** (if KG is enabled):
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_WRITE" ]; then
     "$KG_WRITE" decision "{objective} — {one-line outcome}" "goal"
     # Per pattern discovered:

@@ -34,7 +34,7 @@ Resolve the installed `_lib/marker.py` helper (plugin root, project skills, or t
 actual toolkit checkout) and run it with the user's label, keeping quoting intact:
 
 ```bash
-python3 "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/marker.py" "${SKILL_ARGUMENTS:-}"
+python3 -I "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/marker.py" "${SKILL_ARGUMENTS:-}"
 ```
 
 Codex uses the bundled `scripts/marker.py` from its native skill. Both call the

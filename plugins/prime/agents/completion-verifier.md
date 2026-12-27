@@ -370,7 +370,7 @@ Otherwise: PASS.
 
 Run:
 ```bash
-test -f .claude/.workflow-state.json && cat .claude/.workflow-state.json | python3 -m json.tool > /dev/null 2>&1 && echo "valid" || echo "invalid"
+test -f .claude/.workflow-state.json && cat .claude/.workflow-state.json | python3 -I -m json.tool > /dev/null 2>&1 && echo "valid" || echo "invalid"
 ```
 
 If file does not exist: GAPS FOUND "workflow-state.json missing." severity: LARGE, gap_type: `missing_workflow_state`.
@@ -493,7 +493,7 @@ Run via Bash (for each gap):
 ```bash
 ENTRY='{"skill":"{skill_name}","feature":"{feature_name}","timestamp":"{ISO8601}","gap_type":"{gap_type}","severity":"{SMALL|LARGE}","auto_fixed":{true|false},"description":"{description}","trace":{"source_id":"{id_or_null}","expected_in":"{expected_path}","found":false}}'
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf '%s\n' "$ENTRY" | python3 -I "$LIB" append "$ROOT/.claude/knowledge/shared/completion-failures.jsonl"
 ```
 

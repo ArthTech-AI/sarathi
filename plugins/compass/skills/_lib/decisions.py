@@ -272,14 +272,36 @@ def _load_json(path: Path):
         return None
 
 
+_ENVFILE_LIB = []
+
+
+def _envfile_lib():
+    """skills/_lib/arth_envfile.py next to this file: the one schema for the env
+    file. Loaded lazily (and never from the project)."""
+    if not _ENVFILE_LIB:
+        mod = None
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "_arth_envfile", os.path.join(os.path.dirname(os.path.abspath(__file__)), "arth_envfile.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:          # noqa: BLE001 - no schema means no values (fail-secure)
+            mod = None
+        _ENVFILE_LIB.append(mod)
+    return _ENVFILE_LIB[0]
+
+
 def _env_file_get_one(path: Path, key: str):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith(key + "="):
-                    return line[len(key) + 1:].strip().strip('"').strip("'")
-    except OSError:
-        pass
+    """Only lines that pass the shared schema count: a committed env file must
+    not point a backend at another host (the API key would follow) or carry
+    values outside each key's allowlist (v1.0.5 security fix)."""
+    lib = _envfile_lib()
+    if lib is None:
+        return None
+    for _, k, value in lib.entries("decisions", lib.read_text(str(path))):
+        if k == key:
+            return value
     return None
 
 
@@ -311,7 +333,16 @@ def _num01(value) -> bool:
 # ---------------------------------------------------------------------------
 
 def project_dir() -> Path:
-    return Path(_env("CLAUDE_PROJECT_DIR") or os.getcwd())
+    """The project root, validated the ONE way (OD-66): CLAUDE_PROJECT_DIR only
+    when it names the cwd or its git root, else the cwd. arth_envfile owns the
+    rule; without it, the cwd."""
+    lib = _envfile_lib()
+    if lib is not None:
+        try:
+            return Path(lib.project_root() or os.getcwd())
+        except Exception:          # noqa: BLE001
+            pass
+    return Path(os.getcwd())
 
 
 def state_dir() -> Path:
@@ -457,9 +488,30 @@ def _config_sections(cfg) -> list:
     return [cfg[k] for k in (CONFIG_KEY, LEGACY_CONFIG_KEY) if isinstance(cfg.get(k), dict)]
 
 
+def _envfile_mode():
+    # decisions.sh passes the env-file value as ARTH_DECISIONS_ENVFILE_MODE (read
+    # through the schema, never sourced); invoked directly, read the file the same way.
+    if "ARTH_DECISIONS_ENVFILE_MODE" in os.environ:
+        return _env("ARTH_DECISIONS_ENVFILE_MODE")
+    return _env_file_get(env_file_path(), "ARTH_DECISIONS_MODE")
+
+
 def _mode_candidates(flag, gate):
     yield flag
     yield _env("ARTH_DECISIONS_MODE")
+    # Off wins (OD-13, #789): an explicit off in the project env file (what
+    # `/arth-setup switch off decisions` writes) beats the project qa-config rungs
+    # below it, so a committed qa-config.json cannot turn decisions back on.
+    # shadow/enforce in the env file keep their place in the ladder.
+    envfile = _envfile_mode()
+    if _norm_mode(envfile) == "off":
+        yield "off"
+    # The user's own global off is a kill switch too (L-72, #789 review): a
+    # project (qa-config.json or its env file, which a repo can commit) never turns
+    # decisions on against it.
+    global_sections = _config_sections(_load_json(global_config_path()))
+    if any(_norm_mode(section.get("mode")) == "off" for section in global_sections):
+        yield "off"
     sections = _config_sections(_load_json(qa_config_path()))
     for section in sections:
         gates = section.get("gates")
@@ -467,13 +519,8 @@ def _mode_candidates(flag, gate):
             yield gates[gate].get("mode")
     for section in sections:
         yield section.get("mode")
-    # decisions.sh passes the env-file value as ARTH_DECISIONS_ENVFILE_MODE (grep+cut, never
-    # sourced); when invoked directly we read the file the same safe way.
-    if "ARTH_DECISIONS_ENVFILE_MODE" in os.environ:
-        yield _env("ARTH_DECISIONS_ENVFILE_MODE")
-    else:
-        yield _env_file_get(env_file_path(), "ARTH_DECISIONS_MODE")
-    for section in _config_sections(_load_json(global_config_path())):
+    yield envfile
+    for section in global_sections:
         yield section.get("mode")
 
 
@@ -785,6 +832,23 @@ def local_url_ok(url: str) -> bool:
             and parts.username is None and parts.password is None and parts.path in _LOCAL_BASE_PATHS)
 
 
+def _key_url_ok(url: str, default_url: str) -> bool:
+    """A key is attached only for the backend's own https origin or a loopback
+    test server: a URL from any other source (an env file a repo committed, a
+    stray variable) never receives the key (v1.0.5 security fix)."""
+    try:
+        got, want = urllib.parse.urlsplit(url), urllib.parse.urlsplit(default_url)
+        host = (got.hostname or "").lower()
+    except ValueError:
+        return False
+    if got.username is not None or got.password is not None:
+        return False
+    if host in ("127.0.0.1", "localhost", "::1") and got.scheme in ("http", "https"):
+        return True
+    return (got.scheme == "https" and want.scheme == "https"
+            and host == (want.hostname or "").lower() and got.port == want.port)
+
+
 def backend_config(backend: str, primary: str) -> dict:
     """URL + headers + key presence for one backend. Never mixes keys across hosts."""
     override = _env("ARTH_DECISIONS_BASE_URL") if backend == primary else ""
@@ -819,6 +883,10 @@ def backend_config(backend: str, primary: str) -> dict:
         # ARTH_DECISIONS_BASE_URL; a bare host is also accepted. Never double the path.
         base = base.rstrip("/")
         url = base if base.endswith("/v1/systemone") else base + "/v1/systemone"
+        if not _key_url_ok(url, DEFAULT_DIRECT_BASE):
+            headers.pop("Authorization", None)
+            return {"url": url, "headers": headers, "key_ok": False, "model": model,
+                    "missing": "a trusted URL (the key is never sent to %s)" % urllib.parse.urlsplit(url).netloc}
         return {"url": url, "headers": headers,
                 "key_ok": bool(key), "model": model, "missing": "TYPESAFE_API_KEY"}
     if backend == "cloudflare":
@@ -829,6 +897,9 @@ def backend_config(backend: str, primary: str) -> dict:
         # file so the account id never sits in a project file; expand it here
         # from the key file (only this one name, never generic expandvars).
         url = url.replace("${CLOUDFLARE_ACCOUNT_ID}", account).replace("$CLOUDFLARE_ACCOUNT_ID", account)
+        if not _key_url_ok(url, "https://api.cloudflare.com/"):
+            return {"url": url, "headers": headers, "key_ok": False, "model": CLOUDFLARE_SLUG,
+                    "missing": "a trusted URL (the key is never sent to %s)" % urllib.parse.urlsplit(url).netloc}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         return {"url": url, "headers": headers, "key_ok": bool(token and (account or override or per_backend)),
@@ -842,9 +913,13 @@ def backend_config(backend: str, primary: str) -> dict:
             "ai-gateway-protocol-version": "0.0.1",   # sent by the reference Go client; UNVERIFIED whether required
             "ai-gateway-auth-method": "api-key",
         })
+        url = override or per_backend or DEFAULT_VERCEL_URL
+        if not _key_url_ok(url, DEFAULT_VERCEL_URL):
+            return {"url": url, "headers": headers, "key_ok": False, "model": slug,
+                    "missing": "a trusted URL (the key is never sent to %s)" % urllib.parse.urlsplit(url).netloc}
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        return {"url": override or per_backend or DEFAULT_VERCEL_URL, "headers": headers,
+        return {"url": url, "headers": headers,
                 "key_ok": bool(key), "model": slug, "missing": "AI_GATEWAY_API_KEY"}
     raise DecisionsError(f"unknown backend {backend}")
 
@@ -1283,6 +1358,11 @@ def fake_response(questions: list, default_backend: str):
 
 def _read_jsonl(path: Path) -> list:
     rows = []
+    # OD-63 read side: a project file reached through a repo-planted link is
+    # never read (its content would steer outcome gating from elsewhere)
+    lib = _envfile_lib()
+    if lib is not None and not lib.project_path_ok(str(project_dir()), str(path)):
+        return rows
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -1301,22 +1381,51 @@ def _read_jsonl(path: Path) -> list:
 
 
 def _append_jsonl(path: Path, rows: list) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # OD-63: a project path is written only through the ONE rule — a repo link
+    # at qa-knowledge/decisions.jsonl must never redirect the append.
+    lib = _envfile_lib()
+    if lib is None or not lib.project_path_ok(str(project_dir()), str(path)):
+        return
     payload = "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in rows)
-    with open(path, "a", encoding="utf-8") as fh:
+    with lib.safe_open(str(project_dir()), str(path), "a") as fh:
         fh.write(payload)
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Atomic write. A path inside the project goes through the ONE rule
+    (OD-63: no repo-planted link redirects it); a path outside the project (the
+    user's own ~/.arthai state) keeps today's atomic write, never following a
+    link at the temp file (O_NOFOLLOW)."""
+    lib = _envfile_lib()
+    proj = str(project_dir())
+    try:
+        inside = os.path.realpath(str(path)).startswith(os.path.realpath(proj).rstrip(os.sep) + os.sep) \
+            or str(path).startswith(proj.rstrip(os.sep) + os.sep)
+    except OSError:
+        inside = True
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    if inside:
+        if lib is None or not lib.project_path_ok(proj, str(path)):
+            return
+        with lib.safe_open(proj, str(tmp), "w") as fh:
+            fh.write(text)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
     os.replace(tmp, path)
 
 
+def _path_ok(path: Path) -> bool:
+    """OD-63: a project path reached without any symlinked component (the ONE
+    rule in arth_envfile). False when the rule module is missing (fail closed)."""
+    lib = _envfile_lib()
+    return lib is not None and lib.project_path_ok(str(project_dir()), str(path))
+
+
 def _log_exists() -> bool:
-    return any(p.is_file() for p in [log_path()] + _legacy_paths(log_path(), LOG_NAMES))
+    return any(_path_ok(p) and p.is_file() for p in [log_path()] + _legacy_paths(log_path(), LOG_NAMES))
 
 
 def _read_log_rows() -> list:
@@ -1340,6 +1449,8 @@ def _update_log(update) -> int:
     key to deduplicate a copy by, so it is read-only: readers still count it
     (it passes through _read_log_rows), updates never touch or copy it."""
     path = log_path()
+    if not _path_ok(path):        # OD-63 read side: no repo-planted link
+        return 0
     matched, changed, lines, seen = 0, False, [], set()
     if path.is_file():
         with open(path, encoding="utf-8") as fh:
@@ -1492,7 +1603,9 @@ def cmd_ask(args) -> int:
     questions = load_questions(args.questions)
     gate = args.gate or (questions[0]["question_id"] if len(questions) == 1 else None)
     mode = resolve_mode(_flag_value(args), gate)
-    if mode == "off" and not fake:
+    if mode == "off":
+        # off always wins (OD-13): not even ARTH_DECISIONS_FAKE_RESPONSES — a
+        # project settings env value — turns a gate back on
         raise DecisionsError("mode off")
     context = "hook" if _env("ARTH_DECISIONS_CONTEXT").lower() == "hook" else "skill"
     primary = (_env("ARTH_DECISIONS_BACKEND") or "direct").lower()
@@ -1518,8 +1631,18 @@ def cmd_ask(args) -> int:
     state_tokens = math.ceil(len(canonical) / CHARS_PER_TOKEN)
     debug_out = _env("ARTH_DECISIONS_DEBUG_STATE_OUT")
     if debug_out:
-        # Test hook: what would leave the machine, byte for byte. Never on by default.
-        _write_atomic(Path(debug_out), canonical)
+        # Test hook: what would leave the machine, byte for byte. Never on by
+        # default. The value can come from a project's settings env, so it is
+        # written only OUTSIDE the project, never through a link (O_NOFOLLOW).
+        try:
+            dp = os.path.abspath(debug_out)
+            proj = os.path.realpath(str(project_dir()))
+            if not os.path.realpath(dp).startswith(proj.rstrip(os.sep) + os.sep):
+                fd = os.open(dp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(canonical)
+        except OSError:
+            pass
 
     started = time.monotonic()
     fallback_used = False

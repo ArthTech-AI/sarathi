@@ -24,8 +24,7 @@ Optional fast-path that surfaces the most relevant `shared/` nodes before
 loading full files. Run after Tier 0, before Tier 1.
 
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [[ -f "$KG_SCRIPT" ]]; then
     kg_result=$("$KG_SCRIPT" "<3-5 task keywords>" 2>/dev/null)
     kg_exit=$?
@@ -211,8 +210,7 @@ After writing to the KB file, ALSO update the knowledge graph so the new
 learning is immediately queryable by other skills without a full re-ingest.
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_WRITE" ]; then
     # Map KB file → KG node type
     #   conventions.md → convention
@@ -250,7 +248,7 @@ store as a typed item, so it is queryable via `compile_context`/`constraint_chec
 before the next on-merge import. Gate it with one single command:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" dual-write-enabled
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" dual-write-enabled
 ```
 
 Only if it prints `on` AND the `mcp__arth-memory__write` tool is available in
@@ -266,7 +264,7 @@ the session, call `mcp__arth-memory__write` ONCE per KB entry written in Step 1:
   summary passed to `kg-write.sh`). NEVER paste raw prose, transcripts, or file
   bodies — raw prose is `/ingest`-only and skills do not call `/ingest` (F5).
 - **scope_level** — `"project"`
-- **scope_key** — from `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key`
+- **scope_key** — from `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key`
 - **source_id** — `calibrate:<scope_key>:<category>:<slug>` where `<category>` is
   the KB filename stem (`conventions|patterns|domain|decisions|vocabulary`) and
   `<slug>` is the entry heading run through the importer's exact `_slug` rule:

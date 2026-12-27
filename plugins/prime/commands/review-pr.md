@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: "Differentiated PR review — bug fix vs feature. Scope compliance, regression tests, behavior contract, knowledge base lookup. Uses the toolkit's code-reviewer agent + project-specific checks. Usage: /review-pr <#N|branch> <--type bug|feature> <--workflow|--classic> <--decisions off|shadow|enforce>"
+description: "Differentiated PR review — bug fix vs feature. Scope compliance, regression tests, behavior contract, knowledge base lookup. Uses the toolkit's code-reviewer agent + project-specific checks. Usage: /review-pr <#N|branch> <--type bug|feature> <--workflow|--classic> <--decisions off|shadow|enforce> <--non-interactive>"
 priority: 55
 verifier-hints: '{"input":["PR"],"output":["review-comment"],"checks":["manual"]}'
 trigger: "review.*pr|review pull|code review|check my pr|look at.*pr|review my code"
@@ -35,7 +35,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -62,18 +62,38 @@ python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm 
 | `/review-pr --type feature` | Force feature review mode |
 | `/review-pr --workflow` | Force the dynamic-Workflow review fan-out (Step 1f) |
 | `/review-pr --classic` | Force the sequential classic path (Step 1f) — the default |
+| `/review-pr --non-interactive` | Never prompt (same as `CLAUDE_AUTOPILOT=1` / `CI=true`) — see Non-Interactive Mode |
 | `/review-pr --decisions off\|shadow\|enforce` (legacy `--jev`) | Per-invocation override of the Arth Decisions mode (ladder: flag → `ARTH_DECISIONS_MODE` env → project `.claude/qa-config.json` → `.claude/.arth-decisions.env` → global `~/.arthai/config.json`; see `skills/_lib/decisions-guard.md` §3). Resolved once in A1-J via `decisions.sh mode`. `off` is byte-identical to today. Unknown value → warn and treat as unset. |
 
 If `--type` is not provided, auto-detect from PR context (Step 1).
 If neither `--workflow` nor `--classic` is given, the execution path is decided in Step 1f
 (**classic is the default**).
 
+## Non-Interactive Mode
+
+Active when `--non-interactive` is passed, OR env `CLAUDE_AUTOPILOT=1`, OR `CI=true`.
+
+- Never call `AskUserQuestion`.
+- Checkpoints with a documented non-interactive default take it:
+  - Ambiguous PR type (Step 1) → default to the feature checklist and print the
+    `⚠ PR type ambiguous — defaulting to feature checklist (non-interactive).` notice
+  - Workflows disabled (Step 1f) → classic path, one-line notice (no enable prompt)
+  - Posting the review (Step 5) → **do not post to GitHub**; the report is printed
+    and written locally (`.claude/qa-knowledge/review-pr-<N>.md`), and the run exits 0
+- Checkpoints with no safe default (e.g. a PR that cannot be resolved, a missing
+  diff) **end the run** with a clear error naming the checkpoint and a non-zero
+  exit — never improvise an answer.
+- Model policy is read once (`POLICY`, Step 2-J): scan/context on
+  `POLICY['explore-light']['model']` (haiku), the review itself on
+  `POLICY['code-reviewer']['model']` (sonnet; skim path `code-reviewer-skim`
+  haiku per Step 2-J). Never hardcode a model name.
+
 ## A1-J Arth Decisions mode — resolve once, before the mode line
 
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -85,8 +105,8 @@ in Step 1, or set by `--type`), increment usage and print the mode line per
 `skills/_lib/mode-line.md` v4 ladder spec.
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment review-pr)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder review-pr)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment review-pr)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder review-pr)
 ```
 
 **Case 1 — User passed `--type bug` or `--type feature`:**
@@ -142,7 +162,7 @@ gh pr view {N} --json labels --jq '[.labels[].name]' > "$DECISIONS_TMP/pr-labels
 gh pr view {N} --json commits --jq '.commits[].messageHeadline' > "$DECISIONS_TMP/pr-commits.txt"
 gh pr diff {N} > "$DECISIONS_TMP/pr.diff"
 gh pr view {N} --json statusCheckRollup --jq '[.statusCheckRollup[] | (.conclusion // .state)] | if any(. == "FAILURE") then "failing" elif all(. == "SUCCESS") then "passing" else "pending" end' > "$DECISIONS_TMP/pr-ci.txt"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pr_triage --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 1 --pr {N} --title "$PR_TITLE" --body "$DECISIONS_TMP/pr-body.md" --labels "$(cat "$DECISIONS_TMP/pr-labels.json")" --commits "$DECISIONS_TMP/pr-commits.txt" --files "$(cat "$DECISIONS_TMP/pr-files.json")" --diff "$DECISIONS_TMP/pr.diff" --ci "$(cat "$DECISIONS_TMP/pr-ci.txt")")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pr_triage --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 1 --pr {N} --title "$PR_TITLE" --body "$DECISIONS_TMP/pr-body.md" --labels "$(cat "$DECISIONS_TMP/pr-labels.json")" --commits "$DECISIONS_TMP/pr-commits.txt" --files "$(cat "$DECISIONS_TMP/pr-files.json")" --diff "$DECISIONS_TMP/pr.diff" --ci "$(cat "$DECISIONS_TMP/pr-ci.txt")")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 PR_TRIAGE_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 printf '%s\n' "$DECISIONS_OUT" > "$DECISIONS_TMP/router-pr-triage.txt"
@@ -194,9 +214,9 @@ rung of the 3-rung ladder (full contract: `skills/_lib/arth-memory-tier05.md`).
 Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to the Knowledge Graph query below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to the Knowledge Graph query below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to the Knowledge Graph query below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -216,8 +236,7 @@ On success: prepend the result under `## Compiled Memory Context
 unhealthy, or returned nothing above):**
 
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     kg_result=$("$KG_SCRIPT" \
         "{PR_TITLE} ${CHANGED_FILES}" \
@@ -282,8 +301,7 @@ project-specific review checks (e.g., auth-pattern compliance, domain rule valid
 If this project has opted into compliance/security/testing extension packs, inject the active rules into `code-reviewer`'s prompt. Zero overhead if no packs are enabled.
 
 ```bash
-source "$(pwd)/skills/_lib/extensions-context.sh" 2>/dev/null || \
-  source "${CLAUDE_PLUGIN_ROOT}/skills/_lib/extensions-context.sh" 2>/dev/null || true
+source "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/extensions-context.sh" 2>/dev/null || true
 EXT_CONTEXT=$(emit_extensions_context "review-pr" 2>/dev/null || echo "")
 ```
 
@@ -303,7 +321,7 @@ gh pr diff {N} > "$DECISIONS_TMP/pr.diff"
 N=$(jq '[length, 30] | min' "$DECISIONS_TMP/ext-rules.json")
 for i in $(seq 0 $((N - 1))); do
   RULE_ID=$(jq -r ".[$i].rule_id" "$DECISIONS_TMP/ext-rules.json")
-  DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" ext_rules --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 1e --rules "$(cat "$DECISIONS_TMP/ext-rules.json")" --diff "$DECISIONS_TMP/pr.diff" --index "$i")
+  DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" ext_rules --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 1e --rules "$(cat "$DECISIONS_TMP/ext-rules.json")" --diff "$DECISIONS_TMP/pr.diff" --index "$i")
   DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 done
 ```
@@ -324,7 +342,7 @@ Step 5 always run OUTSIDE the workflow and are identical in both paths — only 
 of findings changes; Step 4's report shape and the verdict vocabulary never do.
 
 ```
-PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflow-prefs.sh"
+PREFS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/workflow-prefs.sh"
 ```
 
 1. **Resolve mode** —
@@ -390,7 +408,7 @@ Use `$DECISIONS_TMP/router-pr-triage.txt`, saved in Step 1-J before later gates 
 `repo#PR@SHA`.
 
 ```bash
-REVIEW_ROUTE=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" review-route --gate-output "$DECISIONS_TMP/router-pr-triage.txt" --baseline "$REVIEW_BASELINE_LLM" --llms "$REVIEW_ALLOWED_LLMS_JSON" --platform "$ARTH_ROUTER_REVIEW_PLATFORM" --repo "$REPO_SLUG" --review-key "$REVIEW_KEY" --evidence ".claude/qa-knowledge/review-routing.jsonl")
+REVIEW_ROUTE=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" review-route --gate-output "$DECISIONS_TMP/router-pr-triage.txt" --baseline "$REVIEW_BASELINE_LLM" --llms "$REVIEW_ALLOWED_LLMS_JSON" --platform "$ARTH_ROUTER_REVIEW_PLATFORM" --repo "$REPO_SLUG" --review-key "$REVIEW_KEY" --evidence ".claude/qa-knowledge/review-routing.jsonl")
 ```
 
 Parse JSON; never eval its text. `action=observe` or `baseline`: use Step 2-J's
@@ -415,7 +433,7 @@ quality stays unknown. Record each attempt once,
 after collecting available evidence (the same attempt ID is idempotent).
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" review-record --attempt-id "$REVIEW_ATTEMPT_ID" --actual-llm "$ACTUAL_REVIEW_LLM" --platform "$ACTUAL_REVIEW_PLATFORM" --completed true --evidence ".claude/qa-knowledge/review-routing.jsonl"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" review-record --attempt-id "$REVIEW_ATTEMPT_ID" --actual-llm "$ACTUAL_REVIEW_LLM" --platform "$ACTUAL_REVIEW_PLATFORM" --completed true --evidence ".claude/qa-knowledge/review-routing.jsonl"
 ```
 
 Only call record when route returned an `attempt_id`. Optional `--input-tokens`,
@@ -579,7 +597,7 @@ DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 gh pr view {N} --json body --jq '.body' > "$DECISIONS_TMP/pr-body.md"
 gh pr diff {N} > "$DECISIONS_TMP/pr.diff"
 grep -B3 -A20 -E '^\+.*(def test_|it\(|test\(|@test|func Test|\.test\.)' "$DECISIONS_TMP/pr.diff" > "$DECISIONS_TMP/pr-test-hunks.txt"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pr_bugfix --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 3A --body "$DECISIONS_TMP/pr-body.md" --test-hunks "$DECISIONS_TMP/pr-test-hunks.txt" --diff "$DECISIONS_TMP/pr.diff")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pr_bugfix --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 3A --body "$DECISIONS_TMP/pr-body.md" --test-hunks "$DECISIONS_TMP/pr-test-hunks.txt" --diff "$DECISIONS_TMP/pr.diff")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 ```
 
@@ -694,8 +712,7 @@ continue.
 # Intentionally stays on the local bug-pattern KG only — arth-memory's compile_context
 # ladder covers conventions/decisions context at the primary site (Step 1b, KG_CONTEXT);
 # this site is a separate, narrower bug-pattern query and is not part of the Tier 0.5 ladder.
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     # Query specifically for domain rules and past decisions about these files
     kg_bugs=$("$KG_SCRIPT" \
@@ -776,7 +793,7 @@ Flag:
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 gh pr diff {N} > "$DECISIONS_TMP/pr.diff"
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pr_feature --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 3B --plan ".claude/plans/{feature-name}.md" --diff "$DECISIONS_TMP/pr.diff" --new-files "$(cat "$DECISIONS_TMP/pr-new-files.json")")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pr_feature --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 3B --plan ".claude/plans/{feature-name}.md" --diff "$DECISIONS_TMP/pr.diff" --new-files "$(cat "$DECISIONS_TMP/pr-new-files.json")")
 DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 ```
 
@@ -830,7 +847,7 @@ DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 gh pr diff {N} > "$DECISIONS_TMP/pr.diff"
 N=$(jq '[length, 20] | min' "$DECISIONS_TMP/pr-findings.json")
 for i in $(seq 0 $((N - 1))); do
-  DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" pr_findings --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 4 --findings "$(cat "$DECISIONS_TMP/pr-findings.json")" --index "$i" --diff "$DECISIONS_TMP/pr.diff")
+  DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" pr_findings --mode "$DECISIONS_MODE_RESOLVED" --skill review-pr --step 4 --findings "$(cat "$DECISIONS_TMP/pr-findings.json")" --index "$i" --diff "$DECISIONS_TMP/pr.diff")
   DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 done
 ```
@@ -900,8 +917,7 @@ flag it as a systemic issue.
 **5.2: Reinforce knowledge graph** (if available):
 ```bash
 # Write review findings that surface new patterns or conventions
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_WRITE" ]; then
     # If a new convention was discovered during review
     "$KG_WRITE" convention \

@@ -113,7 +113,7 @@ BASE_WEIGHT="$(type_weight "$NODE_TYPE")"
 ID_PREFIX="$(type_prefix "$NODE_TYPE")"
 HASH=$(get_sha256 "${NODE_TYPE}${SUMMARY}")
 
-python3 - "$GRAPH_FILE" "$TMP_FILE" "$NODE_TYPE" "$SUMMARY" "$SOURCE_FILE" "$HASH" "$BASE_WEIGHT" "$ID_PREFIX" "$NOW" <<'PYEOF'
+python3 -I - "$GRAPH_FILE" "$TMP_FILE" "$NODE_TYPE" "$SUMMARY" "$SOURCE_FILE" "$HASH" "$BASE_WEIGHT" "$ID_PREFIX" "$NOW" <<'PYEOF'
 import sys, json, re
 
 graph_file  = sys.argv[1]

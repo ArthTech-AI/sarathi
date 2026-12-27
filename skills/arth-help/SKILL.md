@@ -34,10 +34,8 @@ repositories' `docs/` folders, byte for byte (suite 110 checks it).
 
 ```bash
 HELP_DIR=""
-for d in "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/commands/arth-help-docs" \
-         ".claude/skills/arth-help/arth-help-docs" \
-         "$HOME/.claude-agents/skills/arth-help/arth-help-docs" \
-         "$(git rev-parse --show-toplevel 2>/dev/null)/skills/arth-help/arth-help-docs"; do
+for d in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/arth-help-docs" \
+         "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/arth-help/arth-help-docs"; do
   [ -n "$d" ] && [ -f "$d/INDEX.txt" ] && { HELP_DIR="$d"; break; }
 done
 echo "HELP_DIR=${HELP_DIR:-none}"

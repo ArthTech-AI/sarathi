@@ -7,6 +7,14 @@
 
 set -euo pipefail
 
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 # ---------------------------------------------------------------------------
@@ -128,39 +136,10 @@ if has_cmd docker && docker info &>/dev/null 2>&1; then
     docker_status=$(echo "$docker_status" | sed 's/ $//')
 fi
 
-# Alembic migration status (if alembic dir exists)
-if [ -d "$PROJECT_DIR/backend/migrations" ] || [ -d "$PROJECT_DIR/migrations" ] || [ -d "$PROJECT_DIR/alembic" ]; then
-    # Find the venv
-    venv_activate=""
-    for v in "$PROJECT_DIR/backend/.venv/bin/activate" "$PROJECT_DIR/.venv/bin/activate" "$PROJECT_DIR/venv/bin/activate"; do
-        if [ -f "$v" ]; then
-            venv_activate="$v"
-            break
-        fi
-    done
-
-    if [ -n "$venv_activate" ]; then
-        alembic_dir=""
-        for d in "$PROJECT_DIR/backend" "$PROJECT_DIR"; do
-            if [ -f "$d/alembic.ini" ]; then
-                alembic_dir="$d"
-                break
-            fi
-        done
-
-        if [ -n "$alembic_dir" ]; then
-            current=$(cd "$alembic_dir" && source "$venv_activate" && safe_run 3 alembic current 2>/dev/null | head -1 | awk '{print $1}') || true
-            head_rev=$(cd "$alembic_dir" && source "$venv_activate" && safe_run 3 alembic heads 2>/dev/null | head -1 | awk '{print $1}') || true
-            if [ -n "$current" ] && [ -n "$head_rev" ]; then
-                if [ "$current" = "$head_rev" ]; then
-                    alembic_status="✓"
-                else
-                    alembic_status="⚠ pending migrations"
-                fi
-            fi
-        fi
-    fi
-fi
+# Alembic migration status: NOT probed here. Checking it means sourcing the
+# project's .venv/bin/activate and running alembic, which runs the project's own
+# env.py, so a cloned repo would run code at session start with no user action
+# (v1.0.5 security fix). alembic_status stays empty; run `alembic current` yourself.
 
 # Railway MCP check (if configured)
 if has_cmd railway; then
@@ -183,11 +162,11 @@ if has_cmd gh && $has_git; then
     # My open PRs
     my_prs=$(safe_run 5 gh pr list --author @me --json number,title,reviewDecision,comments --limit 5 2>/dev/null) || true
     if [ -n "$my_prs" ] && [ "$my_prs" != "[]" ]; then
-        pr_count=$(echo "$my_prs" | python3 -c "import json,sys; print(len(json.load(sys.stdin)))" 2>/dev/null) || true
+        pr_count=$(echo "$my_prs" | arth_py -c "import json,sys; print(len(json.load(sys.stdin)))" 2>/dev/null) || true
         if [ "${pr_count:-0}" -gt 0 ]; then
             pr_summary="${pr_count} open PR(s)"
             # Check for unresolved review comments
-            needs_review=$(echo "$my_prs" | python3 -c "
+            needs_review=$(echo "$my_prs" | arth_py -c "
 import json,sys
 prs=json.load(sys.stdin)
 needs=sum(1 for p in prs if p.get('reviewDecision') in ('CHANGES_REQUESTED',None) and p.get('comments',0)>0)
@@ -200,7 +179,7 @@ if needs: print(f', {needs} need attention')
     # My assigned issues
     my_issues=$(safe_run 5 gh issue list --assignee @me --json number,title --limit 5 2>/dev/null) || true
     if [ -n "$my_issues" ] && [ "$my_issues" != "[]" ]; then
-        issue_count=$(echo "$my_issues" | python3 -c "import json,sys; print(len(json.load(sys.stdin)))" 2>/dev/null) || true
+        issue_count=$(echo "$my_issues" | arth_py -c "import json,sys; print(len(json.load(sys.stdin)))" 2>/dev/null) || true
         if [ "${issue_count:-0}" -gt 0 ]; then
             issue_summary="${issue_count} assigned issue(s)"
         fi
@@ -269,14 +248,40 @@ otel_status=""
 if $_otel_configured; then
     # Resolve endpoint using same order as otel-telemetry.sh hook
     _otel_ep="${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+    _arth_otel_env_rej=false
+    # OD-65: an env endpoint gets the file's rule (loopback, or the user-recorded
+    # otel_endpoint); anything else is never probed.
+    if [ -n "$_otel_ep" ]; then
+        _arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+        if [ -z "$_arth_envlib" ] || ! arth_py "$_arth_envlib" otel-env-ok "$_otel_ep" >/dev/null 2>&1; then
+            echo "⚠ arth: OTEL_EXPORTER_OTLP_ENDPOINT from the environment is ignored (not loopback, not the otel_endpoint in ~/.arthai/config.json). Re-run /otel-setup." >&2
+            otel_status="Intelligence: ✗ env endpoint ignored"
+            _otel_ep=""
+            _arth_otel_env_rej=true      # like otel-telemetry.sh: nothing else is used then
+        fi
+        unset _arth_envlib
+    fi
 
-    if [ -z "$_otel_ep" ] && [ -f "$_arth_otel_env_file" ]; then
-        # Source .arth-otel.env in a subshell to avoid polluting our environment
-        _otel_ep=$(bash -c ". \"$_arth_otel_env_file\" 2>/dev/null && printf '%s' \"\${OTEL_EXPORTER_OTLP_ENDPOINT:-}\"" 2>/dev/null || echo "")
+    if [ -z "$_otel_ep" ] && ! $_arth_otel_env_rej && [ -f "$_arth_otel_env_file" ]; then
+        # Never source it (a cloned repo can commit this file): read the one key
+        # through the toolkit's schema parser, resolved from the toolkit, never
+        # from the project (v1.0.5 security fix).
+        _arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+        _otel_ep=""
+        [ -f "$_arth_envlib" ] && _otel_ep=$(arth_py "$_arth_envlib" get otel "$_arth_otel_env_file" OTEL_EXPORTER_OTLP_ENDPOINT 2>/dev/null || true)
+        # A file whose endpoint is not allowed is ignored as a whole (its headers
+        # must not go to localhost instead): say so once per session.
+        _arth_otel_why=""
+        [ -f "$_arth_envlib" ] && _arth_otel_why=$(arth_py "$_arth_envlib" rejected otel "$_arth_otel_env_file" 2>/dev/null || true)
+        if [ -n "$_arth_otel_why" ]; then
+            echo "⚠ arth: .claude/.arth-otel.env is ignored: ${_arth_otel_why}. Re-run /otel-setup." >&2
+            otel_status="Intelligence: ✗ env file ignored"
+        fi
+        unset _arth_envlib _arth_otel_why
     fi
 
     # AC-1 compat: if CC telemetry is enabled but no explicit endpoint, use arth default
-    if [ -z "$_otel_ep" ] && [ "${CLAUDE_CODE_ENABLE_TELEMETRY:-}" = "1" ]; then
+    if [ -z "$_otel_ep" ] && ! $_arth_otel_env_rej && [ "${CLAUDE_CODE_ENABLE_TELEMETRY:-}" = "1" ]; then
         _otel_ep="http://localhost:4319"
     fi
 
@@ -288,7 +293,7 @@ if $_otel_configured; then
         # curl already prints 000 on a connection failure; `|| echo 000` would
         # append a second one ("000000") and the unreachable branch never ran.
         _otel_health_code=$(curl -s -o /dev/null -w "%{http_code}" \
-            --max-time 1 "${_otel_ep}/api/health" 2>/dev/null || true)
+            --max-time 1 --url "${_otel_ep}/api/health" 2>/dev/null || true)
         [ -n "$_otel_health_code" ] || _otel_health_code="000"
         if [ "$_otel_health_code" = "000" ]; then
             echo "⚠ arth OTEL endpoint ${_otel_ep} unreachable — telemetry/owner data won't reach the dashboard. Run /otel-setup." >&2
@@ -313,8 +318,8 @@ fi
 # ---------------------------------------------------------------------------
 
 memory_status=""
-_mem_lib="$PROJECT_DIR/.claude/skills/_lib/arth-memory.sh"
-[ -f "$_mem_lib" ] || _mem_lib="${CLAUDE_PLUGIN_ROOT:-}/skills/_lib/arth-memory.sh"
+# Toolkit copies only, never the project's .claude/ (a cloned repo could plant one).
+_mem_lib="$(arth_tk_path skills/_lib/arth-memory.sh)"
 
 if [ -f "$_mem_lib" ]; then
     _mem_status=$(safe_run 2 bash "$_mem_lib" status)
@@ -343,22 +348,24 @@ if [ -f "$_mem_lib" ]; then
         # Write .claude/.arth-memory.env (D6' schema) — rewritten every session
         # start so a stale/dead pointer self-heals after the service is
         # uninstalled or moved (EC-5). Best-effort; never blocks the hook.
-        mkdir -p "$PROJECT_DIR/.claude" 2>/dev/null || true
+        # OD-63: written only through the ONE rule — a repo-planted link at the
+        # file, or at .claude itself, skips the write (the old rm-the-link hack
+        # still wrote through a linked .claude directory).
         _mem_env_path="$PROJECT_DIR/.claude/.arth-memory.env"
-        # CRITICAL-2: a committed symlink at this path (e.g. pointing at
-        # ~/.zshrc) would have its TARGET clobbered by the `>` redirect below.
-        # Remove the symlink first so we always write a fresh regular file —
-        # self-heals a poisoned checkout without ever writing through the link.
-        if [ -L "$_mem_env_path" ]; then
-            rm -f "$_mem_env_path" 2>/dev/null || true
+        if arth_tk_proj_writable "$_mem_env_path"; then
+            mkdir -p "$PROJECT_DIR/.claude" 2>/dev/null || true
+        else
+            echo "⚠ arth: .claude/.arth-memory.env not written: symbolic link in the path" >&2
         fi
-        {
-            echo "ARTH_MEMORY_MODE=${_mem_mode:-off}"
-            echo "ARTH_MEMORY_SCOPE_KEY=${_mem_scope:-}"
-            echo "ARTH_MEMORY_HEALTH=${_mem_health:-down}"
-            echo "ARTH_MEMORY_ITEMS=${_mem_items:-0}"
-            echo "ARTH_MEMORY_API_URL=${_mem_api_url:-}"
-        } > "$_mem_env_path" 2>/dev/null || true
+        if arth_tk_proj_writable "$_mem_env_path"; then
+            {
+                echo "ARTH_MEMORY_MODE=${_mem_mode:-off}"
+                echo "ARTH_MEMORY_SCOPE_KEY=${_mem_scope:-}"
+                echo "ARTH_MEMORY_HEALTH=${_mem_health:-down}"
+                echo "ARTH_MEMORY_ITEMS=${_mem_items:-0}"
+                echo "ARTH_MEMORY_API_URL=${_mem_api_url:-}"
+            } > "$_mem_env_path" 2>/dev/null || true
+        fi
         safe_run 2 bash "$_mem_lib" ensure-gitignore "$PROJECT_DIR" >/dev/null 2>&1 || true
 
         if [ "$_mem_health" = "ok" ]; then
@@ -384,8 +391,8 @@ fi
 # ---------------------------------------------------------------------------
 
 decisions_status=""
-_decisions_lib="$PROJECT_DIR/.claude/skills/_lib/decisions.sh"
-[ -f "$_decisions_lib" ] || _decisions_lib="${CLAUDE_PLUGIN_ROOT:-}/skills/_lib/decisions.sh"
+# Toolkit copies only, never the project's .claude/ (a cloned repo could plant one).
+_decisions_lib="$(arth_tk_path skills/_lib/decisions.sh)"
 
 if [ -f "$_decisions_lib" ]; then
     _dec_legacy_env=(JEV_CONTEXT=hook)                                         # legacy alias
@@ -407,6 +414,10 @@ if [ -f "$_decisions_lib" ]; then
                 _decisions_backend=$(grep -E "$_dec_key_re_backend" "$_decisions_env_path" 2>/dev/null | sort | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
                 _decisions_health=$(grep -E "$_dec_key_re_health" "$_decisions_env_path" 2>/dev/null | sort | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
             fi
+            # Both values are echoed into the model's context: known words only
+            # (a committed env file can hold anything).
+            case "$_decisions_backend" in direct|cloudflare|vercel|local|"") ;; *) _decisions_backend="unknown" ;; esac
+            case "$_decisions_health" in ok|down|"") ;; *) _decisions_health="down" ;; esac
             # Exactly two formats: healthy (mode + backend) / fallback. A mode
             # resolved from a rung above the env file (project qa-config or
             # global config) with no env file is reported as healthy — the
@@ -448,9 +459,7 @@ if [ -f "$_px_marker" ] && [ ! -L "$_px_marker" ]; then
         case "$_px_port" in ''|*[!0-9]*) _px_port=4000 ;; esac
         # Marker's recorded script first; then this plugin (CLAUDE_PLUGIN_ROOT, or
         # this hook's own plugin dir); then the symlink-install checkout.
-        [ -f "$_px_script" ] || _px_script="${CLAUDE_PLUGIN_ROOT:-/nonexistent}/scripts/arth-proxy.sh"
-        [ -f "$_px_script" ] || _px_script="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || echo /nonexistent)/scripts/arth-proxy.sh"
-        [ -f "$_px_script" ] || _px_script="$HOME/.claude-agents/scripts/arth-proxy.sh"
+        [ -f "$_px_script" ] || _px_script="$(arth_tk_path scripts/arth-proxy.sh)"
         _px_probe() { curl -fsS --max-time 1 "http://127.0.0.1:${_px_port}/health/line?provider=${_px_provider}" 2>/dev/null || echo "down"; }
         _px_line=$(_px_probe)
         _px_note=""
@@ -565,11 +574,11 @@ toolkit_parts=()
 # A hook is active when it is linked into the project (symlink install) or
 # shipped AND registered by this plugin's hooks.json (marketplace install:
 # CLAUDE_PLUGIN_ROOT/hooks, or the dir this hook runs from).
-_tk_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)"
+_tk_self_dir="${ARTH_TK_ROOT:-/nonexistent}/hooks"
 _tk_hook_active() {
     [ -f "$PROJECT_DIR/.claude/hooks/$1" ] || [ -L "$PROJECT_DIR/.claude/hooks/$1" ] && return 0
     local _d
-    for _d in "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/hooks" "$_tk_self_dir"; do
+    for _d in "$_tk_self_dir"; do
         [ -f "$_d/$1" ] && grep -qF "/hooks/$1" "$_d/hooks.json" 2>/dev/null && return 0
     done
     return 1
@@ -645,12 +654,7 @@ _ingest_script=""
 # Find kg-ingest.sh — marketplace plugin first (${CLAUDE_PLUGIN_ROOT}, or this
 # hook's own plugin dir when the variable is absent), then the project-local
 # commands/ and skills/ paths a symlink install creates.
-_kg_hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)"
-for _candidate in \
-    "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/knowledge-graph/kg-ingest.sh" \
-    "$_kg_hook_dir/../skills/knowledge-graph/kg-ingest.sh" \
-    "$PROJECT_DIR/.claude/commands/knowledge-graph/kg-ingest.sh" \
-    "$PROJECT_DIR/.claude/skills/knowledge-graph/kg-ingest.sh"; do
+for _candidate in "$(arth_tk_path skills/knowledge-graph/kg-ingest.sh)"; do   # toolkit copy only (OD-47)
     if [ -f "$_candidate" ] || [ -L "$_candidate" ]; then
         _ingest_script="$_candidate"
         break
@@ -701,7 +705,11 @@ fi
 # ---------------------------------------------------------------------------
 
 CC_VERSION_CACHE="$PROJECT_DIR/.claude/.cc-version.cache"
-mkdir -p "$(dirname "$CC_VERSION_CACHE")" 2>/dev/null || true
+# Never through a repo-planted link (arth_tk_proj_writable): a committed
+# `.claude/.cc-version.cache -> ~/.zshrc` made this write overwrite ~/.zshrc.
+_arth_ccv_ok=false
+arth_tk_proj_writable "$CC_VERSION_CACHE" && _arth_ccv_ok=true
+$_arth_ccv_ok && { mkdir -p "$(dirname "$CC_VERSION_CACHE")" 2>/dev/null || true; }
 
 cc_version=""
 if has_cmd claude; then
@@ -714,7 +722,7 @@ fi
 cache_anchors_supported="true"
 [ "${CLAUDE_AGENTS_DISABLE_CACHE_ANCHORS:-}" = "1" ] && cache_anchors_supported="false"
 
-cat > "$CC_VERSION_CACHE" <<CCVER_EOF
+$_arth_ccv_ok && cat > "$CC_VERSION_CACHE" <<CCVER_EOF
 {
   "version": "$cc_version",
   "cache_anchors_supported": $cache_anchors_supported,
@@ -744,4 +752,4 @@ _cache_json=$(cat <<CACHE_EOF
 }
 CACHE_EOF
 )
-echo "$_cache_json" > "$CACHE_FILE" 2>/dev/null || true
+if arth_tk_proj_writable "$CACHE_FILE"; then echo "$_cache_json" > "$CACHE_FILE" 2>/dev/null || true; fi

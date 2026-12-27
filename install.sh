@@ -24,10 +24,17 @@
 
 set -euo pipefail
 
-# CLAUDE_AGENTS_TOOLKIT_DIR can override SCRIPT_DIR (used by test harness in CI
-# where ~/.claude-agents is a symlink and BASH_SOURCE resolves to physical path)
+# install.sh is the one exception to OD-54's self-location form, and it must be:
+# it INSTALLS from a directory whose path is the contract. In a symlink install
+# ~/.claude-agents is a symlink to a checkout, and the symlinks it creates in the
+# project point at ~/.claude-agents/... — resolving the path here would make them
+# point at the checkout and uninstall could no longer recognise its own links.
+# So SCRIPT_DIR keeps the LOGICAL path (no symlink resolution, no pwd -P), and
+# CLAUDE_AGENTS_TOOLKIT_DIR still overrides it for the test harness. The project
+# it installs into is a path argument, never the cwd.
 SCRIPT_DIR="${CLAUDE_AGENTS_TOOLKIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 MANIFEST="$SCRIPT_DIR/portable.manifest"
+
 LICENSE_FILE="$SCRIPT_DIR/.license"
 AUTHORIZED_KEYS="$SCRIPT_DIR/authorized-keys.txt"
 
@@ -48,8 +55,40 @@ GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 CYAN='\033[0;36m'
 BOLD='\033[1m'
+
+# OD-47/M4: the toolkit directory (the CLAUDE_AGENTS_TOOLKIT_DIR test knob, or
+# this script's own logical dir) must be ABSOLUTE and must not sit inside the
+# project it installs into — otherwise a project-settings env value could point
+# the install at a repo-planted "toolkit". Checked against the target as soon as
+# it is known. SCRIPT_DIR itself stays the LOGICAL path (OD-59: links point at
+# ~/.claude-agents/...); the check looks at both the logical and the real path,
+# so a symlink outside the project that leads into it is refused too.
+# OD-63: the ONE rule for writing/reading a file inside the target project
+# (hooks/lib/arth-toolkit.sh mirrors arth_envfile.py). The fallback refuses
+# everything, so a missing lib means no project write, never an unguarded one.
+arth_tk_proj_path_ok() { return 1; }
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/hooks/lib/arth-toolkit.sh" 2>/dev/null || true
+
+_toolkit_dir_guard() {
+    local target="$1" sd sp td
+    case "$SCRIPT_DIR" in
+        /*) ;;
+        *) echo -e "${RED}Error: toolkit dir must be an absolute path: $SCRIPT_DIR${NC}" >&2; return 1 ;;
+    esac
+    [ -n "$target" ] || return 0                 # no target known yet: absoluteness only
+    sd="$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -L)" || sd="$SCRIPT_DIR"
+    sp="$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P)" || sp="$SCRIPT_DIR"
+    td="$(cd "$target" 2>/dev/null && pwd -P)" || {
+        echo -e "${RED}Error: $target is not a valid directory${NC}" >&2; return 1; }
+    case "$sd/" in "$td"/*) echo -e "${RED}Error: toolkit dir is inside the project: $sd${NC}" >&2; return 1 ;; esac
+    case "$sp/" in "$td"/*) echo -e "${RED}Error: toolkit dir is inside the project: $sp${NC}" >&2; return 1 ;; esac
+    return 0
+}
 DIM='\033[2m'
 NC='\033[0m' # No Color
+
+_toolkit_dir_guard "${TARGET_DIR:-}" || exit 1
 
 # Counters
 CREATED=0
@@ -134,7 +173,7 @@ get_category_items() {
             echo "agents/architect.md agents/code-reviewer.md agents/design-spec-writer.md agents/design-studio-create.md agents/design-studio-critique.md agents/design-studio-think.md agents/gtm-expert.md agents/product-manager.md agents/stakeholder-reporter.md agents/meeting-prep.md agents/content-strategist.md agents/user-researcher.md agents/competitive-analyst.md"
             ;;
         development)
-            echo "agents/frontend.md agents/python-backend.md agents/ops.md agents/troubleshooter.md skills/planning skills/implementation-plan skills/implement skills/fix skills/pr skills/ship skills/precheck skills/revert-check skills/review-pr skills/issue skills/knowledge-graph skills/kb-architecture-diagram skills/docs skills/_lib hooks/pre-pr-docs-check.sh"
+            echo "agents/frontend.md agents/python-backend.md agents/ops.md agents/troubleshooter.md skills/planning skills/implementation-plan skills/implement skills/fix skills/pr skills/ship skills/precheck skills/revert-check skills/review-pr skills/adversarial-pr-review skills/security-review skills/red-team-security-review skills/issue skills/knowledge-graph skills/kb-architecture-diagram skills/docs skills/_lib hooks/pre-pr-docs-check.sh"
             ;;
         quality)
             echo "agents/qa.md agents/qa-e2e.md agents/qa-e2e-gen.md agents/qa-visual.md agents/qa-ios.md agents/qa-challenger.md agents/qa-test-promoter.md agents/qa-baseline-updater.md agents/qa-domain.md agents/performance.md agents/completion-verifier.md skills/qa skills/ci-fix skills/qa-incident skills/qa-learn skills/perf skills/tech-debt examples/playwright-support examples/qa-bug-patterns"
@@ -176,7 +215,7 @@ get_category_label() {
     case "$1" in
         core)        echo "Core (required, 7 agents)" ;;
         strategy)    echo "Strategy & Design (13 agents)" ;;
-        development) echo "Development (4 agents, 14 skills, 1 hook)" ;;
+        development) echo "Development (4 agents, 17 skills, 1 hook)" ;;
         quality)     echo "Quality Assurance (11 agents, 6 skills)" ;;
         operations)  echo "Operations (2 agents, 11 skills)" ;;
         hooks)       echo "Hooks (4)" ;;
@@ -195,7 +234,7 @@ get_category_desc() {
     case "$1" in
         core)        echo "Scan, calibrate (orchestrator + 6 sub-agents), exploration, auto-update hook" ;;
         strategy)    echo "Architect, code-review, design-spec-writer, design-studio, PM, GTM, competitive-analyst, stakeholder-reporter, meeting-prep, content-strategist, user-researcher agents" ;;
-        development) echo "Frontend, backend, ops agents + planning (PRD), implementation-plan, implement, fix, PR, ship, revert-check, review-pr, issue, knowledge-graph, kb-architecture-diagram, docs, _lib (mode-line UX shared helpers) skills + pre-PR docs check hook" ;;
+        development) echo "Frontend, backend, ops agents + planning (PRD), implementation-plan, implement, fix, PR, ship, revert-check, review-pr, adversarial-pr-review, security-review, red-team-security-review, issue, knowledge-graph, kb-architecture-diagram, docs, _lib (mode-line UX shared helpers) skills + pre-PR docs check hook" ;;
         quality)     echo "QA orchestrator, E2E (axe a11y + network/console assertions + auth), E2E-gen, visual (desktop/tablet/mobile multi-viewport), iOS simulator (qa-ios), challenger, promoter, baseline, domain, performance, completion-verifier + QA, perf, tech-debt skills" ;;
         operations)  echo "SRE + setup agents, deploy, deploy-ios, SRE, setup, restart, marker, arth, custom-domain, arth-setup (umbrella Arth stack: local/cloud install, switch, uninstall), provider-setup (internal: mixed-execution provider selection behind /arth-setup's stack answer) skills" ;;
         hooks)       echo "Triage router (cost delegation) + decisions-route-outcome (labels the router's Arth Decisions route with the skill that started) + git worktree sync + session-end memory" ;;
@@ -255,7 +294,7 @@ items_for_categories() {
 marketplace_provides_otel() {
     local manifest="${HOME}/.claude/plugins/installed_plugins.json"
     [ -f "$manifest" ] || return 1
-    python3 - "$manifest" <<'PYEOF' 2>/dev/null
+    python3 -I - "$manifest" <<'PYEOF' 2>/dev/null
 import json, os, sys
 try:
     with open(sys.argv[1]) as f:
@@ -329,9 +368,19 @@ load_config() {
     if [ ! -f "$conf_file" ]; then
         return 1
     fi
-    # Source the file — sets INSTALLED_CATEGORIES, INSTALLED_AGENTS, etc.
-    # shellcheck disable=SC1090
-    . "$conf_file"
+    # Load the file (sets INSTALLED_CATEGORIES, INSTALLED_AGENTS, etc.). It is
+    # never sourced: a cloned repo can commit it, and the session-start sync runs
+    # this. Only allowlisted keys with safe values pass the toolkit's schema
+    # parser (skills/_lib/arth_envfile.py; v1.0.5 security fix).
+    local _e _k _v
+    unset INSTALLED_CATEGORIES INSTALLED_AGENTS INSTALLED_SKILLS INSTALLED_HOOKS INSTALLED_RAILWAY \
+        INSTALLED_AT SETTINGS_HOOKS_ADDED BACKUP_EXISTS USER_ROLE
+    CONF_CATEGORIES_LOADED=false
+    while IFS= read -r -d '' _e && IFS= read -r -d '' _k && IFS= read -r -d '' _v; do
+        case "$_k" in INSTALLED_*|SETTINGS_HOOKS_ADDED|BACKUP_EXISTS|USER_ROLE) ;; *) continue ;; esac
+        printf -v "$_k" '%s' "$_v"
+        if [ "$_k" = INSTALLED_CATEGORIES ]; then CONF_CATEGORIES_LOADED=true; fi
+    done < <(python3 -I "$SCRIPT_DIR/skills/_lib/arth_envfile.py" read conf "$conf_file" 2>/dev/null || true)
     # Export as CONF_ prefixed for clarity
     CONF_INSTALLED_CATEGORIES="${INSTALLED_CATEGORIES:-}"
     # Back-compat shim (2026-08): router skills (skills/router, skills/router-setup)
@@ -360,6 +409,15 @@ write_config() {
     local categories="$2"  # space-separated
     local conf_file
     conf_file=$(config_path "$target_dir")
+
+    # OD-63: never write the conf through a repo-planted link (file or dir).
+    # `command -v` keeps the extracted-function test context working; the real
+    # installer always has the guard (its fallback refuses everything).
+    if command -v arth_tk_proj_path_ok >/dev/null 2>&1 \
+       && ! arth_tk_proj_path_ok "$target_dir" "$conf_file"; then
+        echo -e "${YELLOW}Warning: $conf_file is a symbolic link (or under one) — left untouched.${NC}" >&2
+        return 0
+    fi
 
     # Derive individual lists from categories
     local agents="" skills="" hooks_list="" railway=""
@@ -404,7 +462,23 @@ write_config() {
         backup_exists="true"
     fi
 
-    cat > "$conf_file" << CONFEOF
+    # Keep the user's role (set by /welcome or quick-setup.sh): this rewrite
+    # used to drop it. Read through the schema parser, so only a role word survives.
+    local user_role=""
+    if [ -f "$conf_file" ]; then
+        user_role=$(python3 -I "$SCRIPT_DIR/skills/_lib/arth_envfile.py" get conf "$conf_file" USER_ROLE 2>/dev/null || true)
+    fi
+
+    # Write a temp file next to it and rename it into place: never write through
+    # a symlink a cloned repo may have committed at this path (#789 review).
+    local conf_tmp
+    if [ -L "$target_dir/.claude" ]; then
+        echo -e "${YELLOW}⚠ $target_dir/.claude is a symlink; not writing the config through it${NC}" >&2
+        return 0
+    fi
+    mkdir -p "$(dirname "$conf_file")"
+    conf_tmp=$(mktemp "$(dirname "$conf_file")/.claude-agents.conf.XXXXXX")
+    cat > "$conf_tmp" << CONFEOF
 # claude-agents project config — generated by install.sh
 # Re-run: install.sh --setup $(basename "$target_dir")
 INSTALLED_CATEGORIES="$categories"
@@ -416,6 +490,11 @@ INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 SETTINGS_HOOKS_ADDED="$settings_hooks"
 BACKUP_EXISTS=$backup_exists
 CONFEOF
+    if [ -n "$user_role" ]; then
+        printf 'USER_ROLE="%s"\n' "$user_role" >> "$conf_tmp"
+    fi
+    chmod 644 "$conf_tmp"
+    mv -f "$conf_tmp" "$conf_file"
 }
 
 # ============================================================================
@@ -456,8 +535,9 @@ snapshot_pre_install() {
 
     mkdir -p "$bdir"
 
-    # Back up settings.json if it exists
-    if [ -f "$target_dir/.claude/settings.json" ]; then
+    # Back up settings.json if it exists (never through a repo-planted link, OD-63)
+    if [ -f "$target_dir/.claude/settings.json" ] \
+       && arth_tk_proj_path_ok "$target_dir" "$target_dir/.claude/settings.json"; then
         cp "$target_dir/.claude/settings.json" "$bdir/settings.json.bak"
     fi
 
@@ -502,7 +582,10 @@ post_install_record() {
 # Args: $1=target_dir $2=skill_dir (path to knowledge-graph skill scripts)
 post_install_knowledge_graph() {
     local target_dir="$1"
-    local skill_dir="$2"
+    # Always the toolkit's own scripts, never the copy under the project's
+    # .claude/skills (sync keeps a committed one; a cloned repo controls it:
+    # v1.0.5 security fix, OD-24). $2 is kept for callers, unused.
+    local skill_dir="$SCRIPT_DIR/skills/knowledge-graph"
     local graph_dir="$target_dir/.claude/knowledge/graph"
     local kb_dir="$target_dir/.claude/knowledge/shared"
 
@@ -566,7 +649,14 @@ merge_settings_hooks() {
         return 1
     fi
 
-    python3 - "$settings_file" "$action" "$hooks_str" "$SCRIPT_DIR" <<'PYEOF'
+    # OD-63 (MEDIUM-2): a repo-planted link at .claude/settings.json must never
+    # be read or rewritten (sync-agents runs this at every SessionStart)
+    if ! arth_tk_proj_path_ok "$(dirname "$(dirname "$settings_file")")" "$settings_file"; then
+        echo -e "${YELLOW}Warning: $settings_file is a symbolic link (or under one) — left untouched.${NC}" >&2
+        return 0
+    fi
+
+    python3 -I - "$settings_file" "$action" "$hooks_str" "$SCRIPT_DIR" <<'PYEOF'
 import json, sys, os
 
 settings_file = sys.argv[1]
@@ -690,8 +780,11 @@ cleanup_stale_hooks() {
     if ! command -v python3 &>/dev/null; then
         return 0
     fi
+    if ! arth_tk_proj_path_ok "$target_dir" "$settings_file"; then
+        return 0              # OD-63: never rewrite through a repo-planted link
+    fi
 
-    python3 - "$settings_file" "$target_dir" <<'PYEOF'
+    python3 -I - "$settings_file" "$target_dir" <<'PYEOF'
 import json, sys, os
 
 settings_file = sys.argv[1]
@@ -1392,6 +1485,18 @@ show_interactive_menu() {
 # Symlink Helpers
 # ============================================================================
 
+# _repo_lib_refused TARGET: a regular .claude/skills/_lib in the project is never a
+# "project override" (OD-60): toolkit code runs only from the toolkit root, so a
+# repo-shipped copy is never linked over, never used, and named once. It is left
+# in place (the project's own files are never deleted).
+_repo_lib_refused() {
+    case "$1" in */skills/_lib) ;; *) return 1 ;; esac
+    [ -e "$1" ] && [ ! -L "$1" ] || return 1
+    echo -e "  ${YELLOW}IGNORED${NC} $1 — a toolkit library inside the project never runs (toolkit code comes only from the toolkit install)"
+    SKIPPED=$((SKIPPED + 1))
+    return 0
+}
+
 # safe_symlink: Default mode for daily sync
 # - Symlink exists → update (it's ours)
 # - Regular file exists → SKIP (project override)
@@ -1400,6 +1505,7 @@ safe_symlink() {
     local source="$1"  # Absolute path in repo
     local target="$2"  # Absolute path in project .claude/
 
+    _repo_lib_refused "$target" && return 0
     if [ -L "$target" ]; then
         # It's a symlink — update it (managed by us)
         rm "$target"
@@ -1426,6 +1532,8 @@ safe_symlink() {
 convert_to_symlink() {
     local source="$1"
     local target="$2"
+
+    _repo_lib_refused "$target" && return 0
 
     if [ -L "$target" ]; then
         # Already a symlink — update
@@ -2394,6 +2502,13 @@ handle_sync_from_config() {
     fi
 
     load_config "$target_dir"
+    # An empty category filter means "install everything". A config whose
+    # INSTALLED_CATEGORIES did not load (rejected by the schema, python3
+    # missing, a symlinked file) must never turn into that (#789 review).
+    if [ "${CONF_CATEGORIES_LOADED:-false}" != true ]; then
+        echo -e "${YELLOW}⚠ $(config_path "$target_dir") has no valid INSTALLED_CATEGORIES line (or python3 is missing); nothing synced. Re-run: install.sh --setup $target_dir${NC}" >&2
+        return 0
+    fi
 
     local filter_items
     filter_items=$(items_for_categories "$CONF_INSTALLED_CATEGORIES")
@@ -2603,7 +2718,7 @@ write_init_record() {
         claudemd_hash=$(shasum -a 256 "$stripped" | awk '{print $1}')
         rm -f "$stripped"
     fi
-    python3 - "$record" "$target_dir/.claude/settings.json" "$2" "$3" "$4" "$5" "$claudemd_hash" <<'PYEOF'
+    python3 -I - "$record" "$target_dir/.claude/settings.json" "$2" "$3" "$4" "$5" "$claudemd_hash" <<'PYEOF'
 import json, sys
 record, settings, had_claude, had_plans, had_qa, had_settings, md_hash = sys.argv[1:8]
 data = {"version": 1, "settings_json": None, "claude_md": None, "dirs_created": [], "hooks_merged": []}
@@ -2635,7 +2750,7 @@ record_init_hooks() {
     record=$(init_record_path "$1")
     [ -f "$record" ] || return 0
     command -v python3 &>/dev/null || return 0
-    python3 - "$record" "$2" <<'PYEOF'
+    python3 -I - "$record" "$2" <<'PYEOF'
 import json, sys
 path, names = sys.argv[1], sys.argv[2].split()
 with open(path) as f:
@@ -2653,7 +2768,7 @@ init_record_hooks() {
     local record
     record=$(init_record_path "$1")
     [ -f "$record" ] || return 0
-    python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("hooks_merged") or []))' "$record" 2>/dev/null || true
+    python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("hooks_merged") or []))' "$record" 2>/dev/null || true
 }
 
 # undo_init_settings <target_dir>
@@ -2668,7 +2783,10 @@ undo_init_settings() {
     settings="$target_dir/.claude/settings.json"
     [ -f "$record" ] && [ -f "$settings" ] || return 0
     command -v python3 &>/dev/null || return 0
-    python3 - "$record" "$settings" <<'PYEOF'
+    if ! arth_tk_proj_path_ok "$target_dir" "$settings"; then
+        return 0              # OD-63: never rewrite through a repo-planted link
+    fi
+    python3 -I - "$record" "$settings" <<'PYEOF'
 import json, os, sys
 record_path, settings_path = sys.argv[1], sys.argv[2]
 with open(record_path) as f:
@@ -2734,7 +2852,7 @@ undo_init_claudemd() {
     claudemd="$target_dir/CLAUDE.md"
     [ -f "$record" ] && [ -f "$claudemd" ] || return 0
     local recorded_hash
-    recorded_hash=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])).get("claude_md") or {}; print(d.get("sha256","") if d.get("created") else "")' "$record" 2>/dev/null || true)
+    recorded_hash=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])).get("claude_md") or {}; print(d.get("sha256","") if d.get("created") else "")' "$record" 2>/dev/null || true)
     [ -n "$recorded_hash" ] || return 0
     local current_hash state
     current_hash=$(shasum -a 256 "$claudemd" | awk '{print $1}')
@@ -2776,7 +2894,7 @@ undo_init_dirs() {
     record=$(init_record_path "$target_dir")
     [ -f "$record" ] || return 0
     local d
-    for d in $(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("dirs_created") or []))' "$record" 2>/dev/null || true); do
+    for d in $(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("dirs_created") or []))' "$record" 2>/dev/null || true); do
         [ "$d" = ".claude" ] && continue   # handled last, after our files are gone
         rmdir "$target_dir/$d" 2>/dev/null && echo -e "  ${DIM}Removed empty $d/ (created by --init)${NC}" || true
     done
@@ -3385,7 +3503,7 @@ handle_list_extensions() {
         return 1
     fi
 
-    python3 - "$file" "$target" <<'PYEOF'
+    python3 -I - "$file" "$target" <<'PYEOF'
 import sys, re, yaml
 
 path, target = sys.argv[1], sys.argv[2]
@@ -3438,7 +3556,7 @@ handle_validate_extensions() {
         return 1
     fi
 
-    python3 - "$SCRIPT_DIR" "$agents_dir" "$skills_dir" <<'PYEOF'
+    python3 -I - "$SCRIPT_DIR" "$agents_dir" "$skills_dir" <<'PYEOF'
 import sys, os, re, glob, yaml
 
 script_dir, agents_dir, skills_dir = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -3567,7 +3685,7 @@ render_extensions() {
 
         mkdir -p "$(dirname "$out_path")"
         local rc=0
-        python3 - "$upstream" "$ext_file" "$out_path" <<'PYEOF' || rc=$?
+        python3 -I - "$upstream" "$ext_file" "$out_path" <<'PYEOF' || rc=$?
 import sys, re, yaml
 
 upstream, ext_file, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -3776,7 +3894,7 @@ handle_audit_forks() {
         return 1
     fi
 
-    python3 - "$SCRIPT_DIR" "$agents_dir" "$skills_dir" <<'PYEOF'
+    python3 -I - "$SCRIPT_DIR" "$agents_dir" "$skills_dir" <<'PYEOF'
 import sys, os, re, glob, subprocess
 
 script_dir, agents_dir, skills_dir = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -4498,6 +4616,7 @@ if [ "$MODE" = "status" ] || [ "$MODE" = "assess" ]; then
         echo -e "${RED}Error: $TARGET_DIR is not a valid directory${NC}"
         exit 1
     }
+    _toolkit_dir_guard "$TARGET_DIR" || exit 1
     if [ "$MODE" = "status" ]; then
         show_status "$TARGET_DIR" "$INSTALL_RAILWAY"
     else
@@ -4540,6 +4659,7 @@ TARGET_DIR="$(cd "$TARGET_DIR" 2>/dev/null && pwd)" || {
     echo -e "${RED}Error: $TARGET_DIR is not a valid directory${NC}"
     exit 1
 }
+_toolkit_dir_guard "$TARGET_DIR" || exit 1
 
 # Verify manifest exists
 if [ ! -f "$MANIFEST" ]; then

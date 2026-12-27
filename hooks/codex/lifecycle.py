@@ -142,7 +142,24 @@ def completion(event, root, scope):
     )}
 
 
+STATE_FILES = ('.claude/.goals/current.json', '.claude/.workflow-state.json')
+
+
+def state_trusted(root, relative, envfile):
+    """Goal/workflow state is honoured only when this user's toolkit wrote it
+    (OD-36/OD-47): the per-user provenance marker must match. Any error: no."""
+    try:
+        spec = importlib.util.spec_from_file_location('_arth_envfile', str(envfile))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.state_trusted(str(root), str(Path(root) / relative)))
+    except Exception:
+        return False
+
+
 def local_state(root, relative):
+    if relative in STATE_FILES and not state_trusted(root, relative, owned_asset('skills/_lib/arth_envfile.py')):
+        return {}
     current = root
     for part in Path(relative).parts:
         current = current / part
@@ -167,14 +184,45 @@ def bash_guard(command, root, blocking):
     # Execute the owned policy script, NEVER the command supplied in tool input.
     environment = dict(os.environ, CLAUDE_TOOL_INPUT_COMMAND=command,
                        CLAUDE_TOOL_INPUT='', CLAUDE_PROJECT_DIR=str(root))
+    toolkit = toolkit_root(root)
+    if toolkit:
+        environment['CLAUDE_PLUGIN_ROOT'] = toolkit   # OD-47: toolkit code from outside the project
+    else:
+        environment.pop('CLAUDE_PLUGIN_ROOT', None)
     result = subprocess.run(['bash', str(script)], env=environment, cwd=root,
                             capture_output=True, text=True, timeout=3)
     if result.returncode not in (0, 2):
         return output('PreToolUse', 'Arth: shell policy unavailable; status unverified.', blocking)
+    if result.returncode == 2 and not result.stdout.strip():
+        # A guard that denies without a stdout reason (OD-61: no toolkit root)
+        # still denies; its one-line reason is on stderr.
+        return output('PreToolUse', 'Arth shared shell policy: ' + (result.stderr.strip()[:4000] or 'denied'), blocking)
     if not result.stdout.strip():
         return {}
     return output('PreToolUse', 'Arth shared shell policy (' + ('blocking' if blocking else 'advisory') + '): ' + result.stdout,
                   blocking and result.returncode == 2)
+
+
+def toolkit_root(root):
+    """The toolkit checkout recorded at install time (state.json), or this file's
+    own checkout in a source tree. Never a directory inside the project."""
+    here = Path(__file__).resolve()
+    candidates = []
+    try:
+        candidates.append(json.loads((here.parent / 'state.json').read_text()).get('toolkit') or '')
+    except (OSError, ValueError, AttributeError):
+        pass
+    candidates.append(str(here.parents[2]))
+    real_root = Path(root).resolve()
+    for value in candidates:
+        if not value:
+            continue
+        path = Path(value).resolve()
+        if path == real_root or real_root in path.parents:
+            continue
+        if (path / 'skills/_lib/arth_envfile.py').is_file() and (path / 'hooks/lib/arth-toolkit.sh').is_file():
+            return str(path)
+    return ''
 
 
 def shared_script(name, root, command='', tool_output='', exit_code=None, file='', timeout=3, accepted=(0,)):
@@ -188,6 +236,11 @@ def shared_script(name, root, command='', tool_output='', exit_code=None, file='
         CLAUDE_TOOL_RESULT_EXIT_CODE=str(exit_code), CLAUDE_TOOL_RESULT_STDOUT=tool_output[-32000:],
         CLAUDE_TOOL_RESULT_STDERR='')
     environment['JEV_TRIAGE'] = '0'  # legacy alias (same value)
+    toolkit = toolkit_root(root)
+    if toolkit:
+        environment['CLAUDE_PLUGIN_ROOT'] = toolkit   # OD-47: toolkit code from outside the project
+    else:
+        environment.pop('CLAUDE_PLUGIN_ROOT', None)
     process = subprocess.Popen(['bash', str(script)], cwd=root, env=environment,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True)

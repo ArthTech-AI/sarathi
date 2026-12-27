@@ -43,7 +43,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -161,7 +161,7 @@ proceed directly to Phase 2 with that file.
 execution path via the shared gate. Full spec: `skills/_lib/workflow-guard.md`.
 
 ```
-PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflow-prefs.sh"
+PREFS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/workflow-prefs.sh"
 ```
 
 1. **Resolve mode** —
@@ -191,7 +191,7 @@ PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflo
 
 5. **Notice** — if `PATH=workflow` was chosen under `auto`, emit the inline notice
    (`Est: classic ~160-240k → workflow ~112-185k · ~3-4× faster · --classic to force`).
-   Flashy/dim via `bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder tech-debt`.
+   Flashy/dim via `bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder tech-debt`.
 
 6. **Route** — `PATH=workflow` → **Step 3B** (wrapped in try/catch; on Workflow error,
    warn and fall back to **Step 3A**). `PATH=classic` → **Step 3A**.

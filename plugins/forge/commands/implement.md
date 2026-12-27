@@ -1,6 +1,6 @@
 ---
 name: implement
-description: "Spin up an implementation team from a plan. Usage: /implement <feature-name> <--frontend-only> <--backend-only> <--no-redteam> <--redteam-once> <--redteam-once-strict> <--redteam-strict> <--phase> <--phases> <--all-phases> <--tasks> <--resume-from> <--workflow|--classic> <--decisions off|shadow|enforce>"
+description: "Spin up an implementation team from a plan. Usage: /implement <feature-name> <--frontend-only> <--backend-only> <--no-redteam> <--redteam-once> <--redteam-once-strict> <--redteam-strict> <--phase> <--phases> <--all-phases> <--tasks> <--resume-from> <--workflow|--classic> <--decisions off|shadow|enforce> <--non-interactive>"
 verifier-hints: '{"input":[".claude/plans/{feature}.md"],"output":["changed-files"],"checks":["artifact-in-diff"]}'
 priority: 50
 trigger: "implement|build from plan|start building|execute plan|let.s code|ready to build|start coding"
@@ -20,7 +20,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -51,6 +51,7 @@ python3 -I "$LIB" remove "$ROOT/.claude/<path>"                            # rm 
 - `--tasks "T3,T4"`: Filter implementation to specific task IDs. Parse the comma-separated list into `TASK_FILTER`. After task extraction (Step 2), keep only tasks whose ID (e.g., `T3`, `T4`, `V2b-T1`) appears in `TASK_FILTER`; discard all others. If `TASK_FILTER` contains an ID not found in the plan, log a warning: "⚠ Task {ID} not found in plan — skipping." If filtering leaves 0 tasks, exit with "No matching tasks found for filter: {TASK_FILTER}. Check task IDs in the plan."
 - `--workflow` / `--classic`: Force the red-team execution path (decided in Step 5b.0). `--workflow` runs the red-team finding GENERATION as a dynamic Workflow (two isolated tasks returning structured findings via a schema); `--classic` runs today's SendMessage-based red-team spawns. **Classic is the default** when neither flag nor a project preference selects workflow — this is a deliberate deviation from workflow-guard's tier default of "on" for /implement, recorded until the workflow path is validated. In BOTH paths the challenge-defend cycle with the live builder team, the verdict gate, A2 escalation, and the 2-cycle cap are identical — only the source of findings changes.
 - `--decisions off|shadow|enforce` (legacy `--jev`): per-invocation override of the Arth Decisions mode (ladder: flag → `ARTH_DECISIONS_MODE` env → project `.claude/qa-config.json` → `.claude/.arth-decisions.env` → global `~/.arthai/config.json`; see `skills/_lib/decisions-guard.md` §3). Resolved once in A1-J via `decisions.sh mode`. `off` is byte-identical to today. Unknown value → warn and treat as unset.
+- `--non-interactive`: Never prompt (same as `CLAUDE_AUTOPILOT=1` / `CI=true` — see Non-Interactive Mode Detection). Required args must come from the CLI; a checkpoint with no documented default ends the run with a clear error and a non-zero exit.
 - `--resume-from N`: Resume at Step N. After completing Step 1 (plan loading), immediately skip to Step N. Steps 1b (mode selection) through N-1 are skipped — Steps 1b–3e use these defaults: `REDTEAM_MODE=once`, codebase scan skipped, registry empty. **Exception:** if an explicit red-team flag (`--no-redteam`, `--redteam-once`, `--redteam-once-strict`, `--redteam-strict`) was also passed, the explicit flag wins over resume's forced `REDTEAM_MODE=once`. Step 5 (Spawn Teammates) is the most common resume target — pass a note in the shared context: "This is a targeted re-run via --resume-from {N}. Focus only on the assigned tasks."
 
 **Flag conflict:** `--frontend-only` and `--backend-only` together → error out with a clear message (`/implement: --frontend-only and --backend-only are mutually exclusive — pass at most one.`) and exit.
@@ -61,8 +62,8 @@ If no feature name is provided, Step 0 below handles resolution (picker or error
 
 Before anything else, detect non-interactive mode:
 
-- If env `CLAUDE_AUTOPILOT=1` OR `CI=true` → **non-interactive mode**.
-- In non-interactive mode, the skill MUST NOT prompt. All args must come from the CLI.
+- If `--non-interactive` was passed, OR env `CLAUDE_AUTOPILOT=1` OR `CI=true` → **non-interactive mode**.
+- In non-interactive mode, the skill MUST NOT prompt (no `AskUserQuestion`). All args must come from the CLI. A checkpoint that has a documented non-interactive default takes it; a checkpoint with no safe default (e.g. an unresolved plan picker, a red-team BLOCK escalation) **ends the run** with a clear error naming the checkpoint and a non-zero exit — never improvise an answer.
 - Required for non-interactive: `feature-name` (so the plan file can be located) and a red-team flag (`--no-redteam`, `--redteam-once`, or `--redteam-strict`).
 - **In non-interactive mode the red-team flag is the FALLBACK mode, not an Arth Decisions bypass.** Step 1b's `implement_mode` gate still runs (unless `DECISIONS_MODE_RESOLVED` is `off`); in `enforce` its recommendation is taken automatically, the flag decides only when the gate returns `auto`, `shadow`, `fallback` or `off`. `--redteam-strict` is a floor: Arth Decisions may raise the mode, never lower it below an explicit strict. Step 5's `implement_delegation` gate runs the same way, and so does the per-worker `spawn_lane` gate (it never prompts: `POLICY` is its fallback). Without this, a headless run never asks Arth Decisions at all (observed in the 2026-09-19 study: zero `/implement` decisions across both arms).
 - If any required arg is missing in non-interactive mode, print a clear error listing the missing args and exit non-zero. Do NOT invoke AskUserQuestion.
@@ -86,7 +87,7 @@ Example non-interactive error (multi-phase, deferred — fires in Step 1a):
 At the start of skill execution (after argument parsing), write a breadcrumb:
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf 'implement\n' | python3 -I "$LIB" file "$ROOT/.claude/verification-pending"
 ```
 
@@ -253,12 +254,12 @@ If **non-interactive mode** AND `IS_MULTI_PHASE = true`:
 
 **If a red team flag was passed on the CLI** (`--no-redteam`, `--redteam-once`, or `--redteam-strict`) **in an interactive session**, skip this prompt and use the corresponding mode directly. In non-interactive mode (`CLAUDE_AUTOPILOT=1` / `CI=true`) the flag is only the fallback: run the Arth Decisions block below first.
 
-**Arth Decisions mode selector (`implement_mode`, Phase 2).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the prompt below renders exactly as written, no Arth Decisions command runs, no scratch file is written). `DECISIONS_MODE_RESOLVED` is A1-J's value; its one-liner depends only on the parsed `--decisions` flag, so run A1-J first when it has not run yet (A1-J itself is unchanged). In an interactive session the explicit-flag bypass above runs BEFORE this block: a red-team flag means zero Arth Decisions calls and no prompt (EC-3). In non-interactive mode the block runs even with a flag (the flag is the fallback, see Non-Interactive Mode Detection). Otherwise write the plan, the spec and the touched-file list, then ask ONE command (contract `skills/_lib/decisions-guard.md` §11; question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/implement/mode.json`, which lists the shared rubric `skills/_lib/decisions/shared/risk-rubric.json` — four Scores + nouls `requires_migration`, `touches_auth_or_payment`):
+**Arth Decisions mode selector (`implement_mode`, Phase 2).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the prompt below renders exactly as written, no Arth Decisions command runs, no scratch file is written). `DECISIONS_MODE_RESOLVED` is A1-J's value; its one-liner depends only on the parsed `--decisions` flag, so run A1-J first when it has not run yet (A1-J itself is unchanged). In an interactive session the explicit-flag bypass above runs BEFORE this block: a red-team flag means zero Arth Decisions calls and no prompt (EC-3). In non-interactive mode the block runs even with a flag (the flag is the fallback, see Non-Interactive Mode Detection). Otherwise write the plan, the spec and the touched-file list, then ask ONE command (contract `skills/_lib/decisions-guard.md` §11; question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/implement/mode.json`, which lists the shared rubric `skills/_lib/decisions/shared/risk-rubric.json` — four Scores + nouls `requires_migration`, `touches_auth_or_payment`):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
 IMPL_FILES_JSON=$(cat "$DECISIONS_TMP/files.json")
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" implement_mode --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 1b --plan "$DECISIONS_TMP/plan.md" $IMPL_SPEC_ARG --files "$IMPL_FILES_JSON" --area-has-tests "$IMPL_AREA_HAS_TESTS" $IMPL_MIGRATION_FLAG $IMPL_AUTH_FLAG)
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" implement_mode --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 1b --plan "$DECISIONS_TMP/plan.md" $IMPL_SPEC_ARG --files "$IMPL_FILES_JSON" --area-has-tests "$IMPL_AREA_HAS_TESTS" $IMPL_MIGRATION_FLAG $IMPL_AUTH_FLAG)
 IMPL_DECISIONS_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 IMPL_DECISIONS_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -317,7 +318,7 @@ Store as `REDTEAM_MODE` and `BLOCK_ON_HIGH`.
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -326,8 +327,8 @@ This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `
 
 **Increment usage counter and decide rendering tier:**
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment implement)
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder implement)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment implement)
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder implement)
 # TIER ∈ {flashy, dim} — escalation/explicit-flag handled by case logic below
 ```
 
@@ -581,9 +582,9 @@ Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard — keep each command
 trivial, same discipline as the org memory KB block further down):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph Query (fallback) below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -607,8 +608,7 @@ unhealthy, or returned nothing above)** — it returns ranked, relevant context
 in milliseconds:
 
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 kg_result=$("$KG_SCRIPT" "<3-5 keywords from feature-name and plan>" --top 10 --threshold 0.3 2>/dev/null)
 kg_exit=$?
 ```
@@ -635,8 +635,7 @@ The goal is best available context — KG accelerates, it doesn't replace.
 or domain rule, persist it via `kg-write.sh`:
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -x "$KG_WRITE" ] && "$KG_WRITE" convention "{summary}" "implement"
 ```
 
@@ -728,7 +727,7 @@ for uncalibrated projects. All generic agents and workflows run unchanged.
 
 ### 3g. Load Model Policy (Single Source of Truth)
 
-Read `model-policy.yml` — resolve from the first that exists: `${CLAUDE_PLUGIN_ROOT}/model-policy.yml` (marketplace plugin), `~/.claude-agents/model-policy.yml` (git-clone install), then `.claude/model-policy.yml` (project copy). Build:
+Read `model-policy.yml` — resolve from the first that exists: `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/model-policy.yml` (the one toolkit root, OD-60), then `.claude/model-policy.yml` (project copy). Build:
 
 ```
 POLICY[agent_key] = { "model": ..., "effort": ..., "fallback": ... }
@@ -751,7 +750,7 @@ At spawn time, for each agent_key being spawned, run ONE trivial command
 (single binary — a compound block trips the Bash guard):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" route <type_hint> "<lane task summary>"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" route <type_hint> "<lane task summary>"
 ```
 
 - `type_hint` map: backend / frontend / augments → `implementation`;
@@ -797,7 +796,7 @@ If the project has opted into one or more extension packs (`.claude/extensions/.
 
 ```bash
 # Source the loader and emit context for this skill's agents
-source "$(pwd)/skills/_lib/extensions-context.sh" 2>/dev/null || source "${CLAUDE_PLUGIN_ROOT}/skills/_lib/extensions-context.sh" 2>/dev/null || true
+source "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/extensions-context.sh" 2>/dev/null || true
 EXT_CONTEXT=$(emit_extensions_context "implement" 2>/dev/null || echo "")
 ```
 
@@ -906,11 +905,11 @@ Use SendMessage to collaborate. Teammates: {list based on flags}
 
 ### 5. Spawn Teammates (ALL IN ONE MESSAGE — parallel)
 
-**Arth Decisions delegation selector (`implement_delegation`).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the Agent Selection table decides, no Arth Decisions command runs). Otherwise ask ONE command before any spawn (question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/implement/delegation.json`; inputs are the same `plan.md` / `files.json` / `IMPL_AREA_HAS_TESTS` Step 1b wrote, plus the layers the Agent Selection section resolved):
+**Arth Decisions delegation selector (`implement_delegation`).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the Agent Selection table decides, no Arth Decisions command runs). Otherwise ask ONE command before any spawn (question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/implement/delegation.json`; inputs are the same `plan.md` / `files.json` / `IMPL_AREA_HAS_TESTS` Step 1b wrote, plus the layers the Agent Selection section resolved):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" implement_delegation --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 5 --plan "$DECISIONS_TMP/plan.md" --files "$(cat "$DECISIONS_TMP/files.json")" --layers "$LAYERS_CSV" --area-has-tests "$IMPL_AREA_HAS_TESTS")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" implement_delegation --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 5 --plan "$DECISIONS_TMP/plan.md" --files "$(cat "$DECISIONS_TMP/files.json")" --layers "$LAYERS_CSV" --area-has-tests "$IMPL_AREA_HAS_TESTS")
 DELEGATION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 DELEGATION_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -923,11 +922,11 @@ DELEGATION_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 
 Why this gate exists: the same plan cost 3.7× more when the orchestrator coded inline for 71 turns instead of handing the work to one worker (2026-09-19 pilot study). The staffing choice was the single largest cost decision in the chain and nothing decided it deliberately.
 
-**Arth Decisions lane selector (`spawn_lane`).** `model-policy.yml` gives one model and one effort per agent TYPE, so a rename and a concurrency fix spawn on the same lane. This gate right-sizes the lane per sub-task. If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (every spawn below uses `ROUTED` / `POLICY` exactly as written, no Arth Decisions command runs, no scratch file is written). Otherwise, for EACH worker Step 5 / 5a is about to spawn (`backend`, `frontend`, `qa`, each augment — after the delegation branch above decided which exist; `inline` spawns nothing, so it asks nothing) ask ONE command before that spawn (question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/fix`). Run this gate BEFORE Step 3g-r's per-spawn `arth-router.sh route` call for that worker: in `enforce` with `ARTH_ROUTER_URL` set this gate has ALREADY made the one router decision for that spawn (it consults the router on every worker it asks about — see below), so skip the 3g-r call for every worker whose token is not `pinned`, `fallback` or `off` — one router decision per spawn. On `pinned` / `fallback` / `off`, and whenever this gate is off, run 3g-r exactly as today.
+**Arth Decisions lane selector (`spawn_lane`).** `model-policy.yml` gives one model and one effort per agent TYPE, so a rename and a concurrency fix spawn on the same lane. This gate right-sizes the lane per sub-task. If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (every spawn below uses `ROUTED` / `POLICY` exactly as written, no Arth Decisions command runs, no scratch file is written). Otherwise, for EACH worker Step 5 / 5a is about to spawn (`backend`, `frontend`, `qa`, each augment — after the delegation branch above decided which exist; `inline` spawns nothing, so it asks nothing) ask ONE command before that spawn (question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/shared/spawn-lane.json`, shared with `/fix`). Run this gate BEFORE Step 3g-r's per-spawn `arth-router.sh route` call for that worker: in `enforce` with `ARTH_ROUTER_URL` set this gate has ALREADY made the one router decision for that spawn (it consults the router on every worker it asks about — see below), so skip the 3g-r call for every worker whose token is not `pinned`, `fallback` or `off` — one router decision per spawn. On `pinned` / `fallback` / `off`, and whenever this gate is off, run 3g-r exactly as today.
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 5 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/lane-$LANE_NAME.md" --files "$(cat "$DECISIONS_TMP/lane-$LANE_NAME-files.json")" --goal "$FEATURE_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT" --area-has-tests "$IMPL_AREA_HAS_TESTS")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" spawn_lane --mode "$DECISIONS_MODE_RESOLVED" --skill implement --step 5 --agent "$LANE_AGENT_KEY" --task "$DECISIONS_TMP/lane-$LANE_NAME.md" --files "$(cat "$DECISIONS_TMP/lane-$LANE_NAME-files.json")" --goal "$FEATURE_TITLE" --policy-model "$LANE_POLICY_MODEL" --policy-effort "$LANE_POLICY_EFFORT" --area-has-tests "$IMPL_AREA_HAS_TESTS")
 LANE_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 LANE_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 LANE_RUNG=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^rung=//p')
@@ -1034,7 +1033,7 @@ skipped along with the rest of Step 5b when `REDTEAM_MODE=none`; it never alters
 cycle cap — only where findings come from.
 
 ```
-PREFS="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/workflow-prefs.sh"
+PREFS="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/workflow-prefs.sh"
 ```
 
 1. **Resolve mode** —
@@ -1322,7 +1321,7 @@ If `REDTEAM_CYCLE >= 2` and the verdict would be FIX: downgrade to PASS with war
 **Arth Decisions outcome (`implement_mode`) — first verdict only.** If `DECISIONS_MODE_RESOLVED` is `off`, or `IMPL_DECISIONS_IDS` is empty or `{}`, skip this block entirely — today's behaviour. Otherwise, right after the FIRST red-team cycle's verdict is computed (Strict runs 5b per step group: only the first cycle back-fills, later cycles skip), back-fill from the verdict inputs — the grounding event (US-10), in shadow exactly as in enforce:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome implement_mode --ids "$IMPL_DECISIONS_IDS" --redteam-found "$IMPL_REDTEAM_FOUND"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome implement_mode --ids "$IMPL_DECISIONS_IDS" --redteam-found "$IMPL_REDTEAM_FOUND"
 ```
 
 `IMPL_REDTEAM_FOUND` is `true` when this cycle's findings contain at least one CRITICAL or HIGH item as raised — counted from the report / `VERDICT-INPUT` line before FIXED/DEFENDED responses are applied (a defended HIGH was still found); `false` when the cycle raised none. Fast mode (`REDTEAM_MODE=none`) has no red-team cycle and therefore no grounding event: no outcome call, the row stays `outcome=null`.
@@ -1434,7 +1433,7 @@ Non-blocking for the PR — but NOT optional to run; the checklist line in Step 
 **Arth Decisions outcome (`implement_delegation`).** If `DECISIONS_MODE_RESOLVED` is `off`, or `DELEGATION_IDS` is empty or `{}`, skip this block entirely — today's behaviour. Otherwise back-fill the delegation gate's outcome from that verdict (the staffing shape was right when completion verification passed; `INCONCLUSIVE` writes nothing):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome implement_delegation --ids "$DELEGATION_IDS" --completion "$COMPLETION_VERDICT"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome implement_delegation --ids "$DELEGATION_IDS" --completion "$COMPLETION_VERDICT"
 ```
 
 `COMPLETION_VERDICT` is `PASS`, `GAPS` or `INCONCLUSIVE` from the verifier output above. When `SKIP_VERIFY=true` no verdict exists and no outcome is written.
@@ -1442,7 +1441,7 @@ bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decision
 After the verifier runs, remove the breadcrumb:
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" remove "$ROOT/.claude/verification-pending" 2>/dev/null
 ```
 
@@ -1456,7 +1455,7 @@ entirely):** for each `ROUTED[agent_key]` with a `decision_id`, run ONE trivial
 command per lane:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-router.sh" outcome <decision_id> <true|false> [overridden]
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-router.sh" outcome <decision_id> <true|false> [overridden]
 ```
 
 - `success=true` when that lane completed without a takeover or an unresolved
@@ -1469,7 +1468,7 @@ bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-rou
 **Arth Decisions outcome (`spawn_lane`).** If `DECISIONS_MODE_RESOLVED` is `off`, or no worker has `LANE_IDS` other than `{}`, skip this block entirely — today's behaviour. Otherwise back-fill ONE command per worker that was asked in Step 5 (the label: did that spawned sub-task succeed first time on the lane it ran with):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome spawn_lane --ids "$LANE_IDS" --result "$LANE_RESULT" --model "$LANE_USED_MODEL" --effort "$LANE_USED_EFFORT" --gates-passed "$LANE_GATES_PASSED" --rework-cycles "$LANE_REWORK_CYCLES" --failure-cause "$LANE_FAILURE_CAUSE"
 ```
 
 `LANE_GATES_PASSED` is `true` when Step 6d's verdict was PASS, `false` when it reported GAPS in that worker's files, empty when `SKIP_VERIFY=true`; `LANE_REWORK_CYCLES` is how many times that sub-task was re-run (`0` unless `retried`). **`LANE_FAILURE_CAUSE`** (empty unless `LANE_RESULT` is `retried` / `escalated` / `failed`) separates label noise from lane noise, from what this run already saw: `plan` when the worker's STUCK REPORT named a missing requirement or a plan gap, or Step 6d's GAPS were gaps in the PLAN rather than in the worker's code — the lane was not the reason; `implementation` when the worker had everything it needed and still got it wrong; `unknown` when neither is clear. A `plan` cause is EXCLUDED from the lane's label and never reported to the router (the row is annotated and left unlabelled), the same way the router drops an overridden decision — otherwise a plan gap would teach the lane that a perfectly adequate model was too small. **One label set:** when the router rung decided, the same command also reports the label to the router for the recorded router `decision_id` — once, idempotency key `spawn-lane:<Arth Decisions decision id>`: `ok_first_try` → success (+ `gates_passed`), `retried` → success with `rework_cycles`, `escalated` / `failed` → failure, `overridden` when the spawn did not run the router's pick, `evaluation_id` from `.arthai-eval-attempt` when that file exists. A worker whose lane came from this gate has no `ROUTED` entry, so the "Report routing outcomes" block above never double-reports it.

@@ -71,7 +71,10 @@
         "skills/video-edit",
         "skills/welcome",
         "skills/wiki-knowledge-base",
-        "skills/wizard"
+        "skills/wizard",
+        "skills/adversarial-pr-review",
+        "skills/security-review",
+        "skills/red-team-security-review"
       ],
       "reference": "skills/wiki-knowledge-base/context-loading.md",
       "exemption_rationale": {
@@ -147,7 +150,10 @@
         "skills/video-edit",
         "skills/welcome",
         "skills/wiki-knowledge-base",
-        "skills/wizard"
+        "skills/wizard",
+        "skills/adversarial-pr-review",
+        "skills/security-review",
+        "skills/red-team-security-review"
       ],
       "reference": "skills/wiki-knowledge-base/context-loading.md",
       "exemption_rationale": {

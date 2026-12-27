@@ -52,12 +52,11 @@ Validate a pack, scan for conflicts with already-enabled packs, then append an e
 ## Shared deterministic implementation
 
 Use the host-neutral Python helper for every state read or mutation described above.
-Resolve `extensions.py` from the first existing library: this installation's `skills/_lib/`
-(`$CLAUDE_PLUGIN_ROOT/skills/_lib/` for plugins), project `.claude/skills/_lib/`,
-project `.agents/skills/_lib/`, or toolkit `skills/_lib/`. Run from the actual project:
+Resolve `extensions.py` under the one toolkit root (OD-60; never a copy inside the
+project): `<resolved-library>` = `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib`. Run from the actual project:
 
 ```text
-python3 <resolved-library>/extensions.py --project <actual-project-root> enable <domain/name>
+python3 -I <resolved-library>/extensions.py --project <actual-project-root> enable <domain/name>
 ```
 
 Pass user values as separately quoted arguments, never executable shell text. Obtain a

@@ -23,13 +23,15 @@ SCRIPTS = {name: '.agents/arth-hooks/' + name for name in (
     'pre-bash-guard.sh', 'post-edit-lint.sh', 'post-test-summary.sh',
     'post-diff-test-compare.sh', 'post-git-state.sh', 'pre-pr-docs-check.sh',
     'session-summary.sh', 'spec-drift-check.sh', 'post-config-change-restart-reminder.sh',
-    'pre-server-port-guard.sh', 'ensure-client-dir.sh', 'check-deliverable.sh', 'escalation-guard.sh')}
+    'pre-server-port-guard.sh', 'ensure-client-dir.sh', 'check-deliverable.sh', 'escalation-guard.sh',
+    'lib/arth-toolkit.sh')}
 ASSETS = {source: '.agents/arth-hooks/assets/' + source for source in (
     'scripts/render-html.py', 'scripts/render-html-index.py',
     'skills/kb-architecture-diagram/render.py', 'skills/knowledge-graph/kg-ingest.sh',
     'hooks/codex/operations.py', 'hooks/codex/triage.py', 'hooks/triage-router.sh', 'hooks/intent-classifier.sh',
     'hooks/lib/decisions-routing.py', 'hooks/decisions/route.json',
-    'skills/_lib/decisions.sh', 'skills/_lib/decisions.py')}
+    'skills/_lib/decisions.sh', 'skills/_lib/decisions.py', 'skills/_lib/decisions-env.sh',
+    'skills/_lib/arth_envfile.py')}
 OWNED = (RUNTIME, CONTEXT, *SCRIPTS.values(), *ASSETS.values())
 
 
@@ -104,6 +106,7 @@ def configure(root, action, constraints=None, capture=None):
         scripts = {target: (toolkit / 'hooks' / name).read_bytes() for name, target in SCRIPTS.items()}
         scripts.update({target: (toolkit / source).read_bytes() for source, target in ASSETS.items()})
         state = {'version': 1, 'block': block, 'constraints': constraints, 'capture': capture,
+                 'toolkit': str(toolkit.resolve()),
                  'hashes': {RUNTIME: shared.digest(runtime), CONTEXT: shared.digest(context), **{name: shared.digest(data) for name, data in scripts.items()}}}
         changes = {RUNTIME: runtime, CONTEXT: context, **scripts, STATE: (json.dumps(state, indent=2)+'\n').encode(), CONFIG: final.encode()}
     backups = {name: shared.read(paths[name]) for name in changes}

@@ -55,7 +55,7 @@ agent agents/calibrate-installer.md
 agent agents/calibrate-knowledge.md
 agent agents/calibrate-best-practices.md
 
-# Portable skills (68)
+# Portable skills (71)
 skill skills/explore.md
 skill-dir skills/autopilot
 skill-dir skills/goal
@@ -81,6 +81,9 @@ skill-dir skills/memory-setup
 skill-dir skills/cloud-setup
 skill-dir skills/eval
 skill-dir skills/review-pr
+skill-dir skills/adversarial-pr-review
+skill-dir skills/security-review
+skill-dir skills/red-team-security-review
 skill-dir skills/calibrate
 skill-dir skills/scan
 skill-dir skills/sre

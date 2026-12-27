@@ -464,6 +464,13 @@ for bundle_file in "${BUNDLE_FILES[@]}"; do
     if [ -f "$SCRIPT_DIR/model-policy.yml" ]; then
         cp "$SCRIPT_DIR/model-policy.yml" "$PLUGIN_DIR/model-policy.yml"
     fi
+    # OD-60: skill and agent markdown reach toolkit code only through the resolver
+    # (`bash <root>/hooks/lib/arth-toolkit.sh root ...`), so every plugin ships it,
+    # hooks or not.
+    if [ -f "$SCRIPT_DIR/hooks/lib/arth-toolkit.sh" ]; then
+        mkdir -p "$PLUGIN_DIR/hooks/lib"
+        cp "$SCRIPT_DIR/hooks/lib/arth-toolkit.sh" "$PLUGIN_DIR/hooks/lib/"
+    fi
 
     fi
 
@@ -765,6 +772,13 @@ for bundle_file in "${BUNDLE_FILES[@]}"; do
                     chmod +x "$PLUGIN_DIR/scripts/$f"
                 fi
             done
+        fi
+
+        # OD-47: every hook resolves toolkit code through hooks/lib/arth-toolkit.sh,
+        # found next to itself. Ship it with every hook.
+        mkdir -p "$PLUGIN_DIR/hooks/lib"
+        if [ -f "$SCRIPT_DIR/hooks/lib/arth-toolkit.sh" ]; then
+            cp "$SCRIPT_DIR/hooks/lib/arth-toolkit.sh" "$PLUGIN_DIR/hooks/lib/"
         fi
 
         # spec-drift-check ships the shared drift lib that /planning,

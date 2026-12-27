@@ -272,10 +272,47 @@ def _extract_noul(answers, qid, scores):
 # in the canonical ledger, so it is never read again.
 PENDING_NAMES = (".decisions-pending-outcomes.jsonl", ".jev-pending-outcomes.jsonl")  # legacy alias
 
+_RULES = []
+
+
+def _rules():
+    """The ONE rule module, arth_envfile.py under this toolkit's skills/_lib
+    (this file sits in <root>/hooks/lib). None when it cannot be loaded —
+    callers then neither read nor write the ledger (fail closed, OD-63/OD-66)."""
+    if not _RULES:
+        mod = None
+        try:
+            import importlib.util
+            cand = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                "skills", "_lib", "arth_envfile.py")
+            spec = importlib.util.spec_from_file_location("_arth_envfile", cand)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:          # noqa: BLE001
+            mod = None
+        _RULES.append(mod)
+    return _RULES[0]
+
+
+def _project():
+    """The project root, validated the ONE way (OD-66): CLAUDE_PROJECT_DIR only
+    when it names the cwd or its git root, else the cwd."""
+    rules = _rules()
+    if rules is not None:
+        try:
+            return rules.project_root() or os.getcwd()
+        except Exception:          # noqa: BLE001
+            pass
+    return os.getcwd()
+
+
+def _path_ok(path):
+    rules = _rules()
+    return rules is not None and rules.project_path_ok(_project(), path)
+
 
 def _pending_path():
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    return os.path.join(project, ".claude", PENDING_OUTCOMES)
+    return os.path.join(_project(), ".claude", PENDING_OUTCOMES)
 
 
 def _legacy_pending_paths():
@@ -288,6 +325,8 @@ def _pending_key(row):
 
 
 def _read_pending_file(path):
+    if not _path_ok(path):        # OD-63 read side: no repo-planted link
+        return []
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
@@ -326,6 +365,8 @@ def _write_pending(rows):
     """Write the live rows. Rows that came from the legacy ledger stay there;
     a legacy row missing from `rows` gets a resolved record instead."""
     path = _pending_path()
+    if not _path_ok(path):        # OD-63: never write through a repo-planted link
+        return
     _canon, resolved, legacy = _pending_state()
     keep = {_pending_key(r) for r in rows}
     out = list(resolved) + [{"resolved": k, "ts": _now_iso()} for r, k in legacy if k not in keep]
@@ -337,9 +378,11 @@ def _write_pending(rows):
         except OSError:
             pass
         return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    rules = _rules()
+    if rules is None or not rules.project_path_ok(_project(), tmp):
+        return
+    with rules.safe_open(_project(), tmp, "w") as fh:
         for row in out:
             fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
     os.replace(tmp, path)
@@ -382,9 +425,12 @@ def _remember_route(decision_id, choice, conf, mode, old_decision):
 def _eval_attempt_id():
     """The evaluation attempt id an eval handoff left at the project root
     (one line, 64 hex) or "". Never inferred from anything else."""
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    project = _project()
+    path = os.path.join(project, ".arthai-eval-attempt")
+    if not _path_ok(path):          # OD-63 read side: no repo-planted link
+        return ""
     try:
-        with open(os.path.join(project, ".arthai-eval-attempt"), encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             value = fh.readline().strip()
     except OSError:
         return ""

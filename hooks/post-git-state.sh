@@ -10,11 +10,19 @@ set -euo pipefail
 # set, decode stdin into them so the rest of this hook is unchanged; callers
 # that set them (the Codex adapter, tests) keep working. `read -t 1`: an
 # inherited stdin that never closes cannot wedge the hook.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 if [ -z "${CLAUDE_TOOL_INPUT:-}${CLAUDE_TOOL_INPUT_COMMAND:-}${CLAUDE_TOOL_INPUT_FILE_PATH:-}" ] && [ ! -t 0 ]; then
     _hook_stdin=""
     IFS= read -r -d '' -t 1 _hook_stdin || true
     if [ -n "$_hook_stdin" ] && command -v python3 >/dev/null 2>&1; then
-        eval "$(printf '%s' "$_hook_stdin" | python3 -c '
+        eval "$(printf '%s' "$_hook_stdin" | arth_py -c '
 import json, shlex, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -63,7 +71,7 @@ case "${CLAUDE_HOOK_EVENT_NAME:-}" in PostToolUse|PostToolUseFailure)
         local rc=$?
         exec 1>&3 3>&-
         if [ -s "$_ctx_buf" ]; then
-            python3 -c '
+            arth_py -c '
 import json, sys
 t = sys.stdin.read().strip()
 if len(t) > 2000:
@@ -80,7 +88,12 @@ esac
 # -----------------------------------------------------------------------------
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 [ -f "$PROJECT_DIR/.claude/.workflow-state.json" ] || exit 0
-python3 - "$PROJECT_DIR" <<'PY'
+# Only state this user's toolkit wrote is acted on (OD-36/OD-47): a repo-shipped
+# workflow state must not advance anything.
+_arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+[ -n "$_arth_envlib" ] || exit 0
+arth_py "$_arth_envlib" state-ok "$PROJECT_DIR" "$PROJECT_DIR/.claude/.workflow-state.json" >/dev/null 2>&1 || exit 0
+arth_py - "$PROJECT_DIR" <<'PY'
 import datetime, json, os, re, shlex, sys, tempfile
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -141,3 +154,4 @@ finally:
         os.unlink(temporary)
 print('AUTOPILOT: Matching PR merge confirmed. Re-assessing priorities for next work item.')
 PY
+arth_py "$_arth_envlib" state-mark "$PROJECT_DIR" "$PROJECT_DIR/.claude/.workflow-state.json" >/dev/null 2>&1 || true

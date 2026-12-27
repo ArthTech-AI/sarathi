@@ -25,11 +25,19 @@ set -euo pipefail
 # set, decode stdin into them so the rest of this hook is unchanged; callers
 # that set them (the Codex adapter, tests) keep working. `read -t 1`: an
 # inherited stdin that never closes cannot wedge the hook.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 if [ -z "${CLAUDE_TOOL_INPUT:-}${CLAUDE_TOOL_INPUT_COMMAND:-}${CLAUDE_TOOL_INPUT_FILE_PATH:-}" ] && [ ! -t 0 ]; then
     _hook_stdin=""
     IFS= read -r -d '' -t 1 _hook_stdin || true
     if [ -n "$_hook_stdin" ] && command -v python3 >/dev/null 2>&1; then
-        eval "$(printf '%s' "$_hook_stdin" | python3 -c '
+        eval "$(printf '%s' "$_hook_stdin" | arth_py -c '
 import json, shlex, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -78,7 +86,7 @@ case "${CLAUDE_HOOK_EVENT_NAME:-}" in PostToolUse|PostToolUseFailure)
         local rc=$?
         exec 1>&3 3>&-
         if [ -s "$_ctx_buf" ]; then
-            python3 -c '
+            arth_py -c '
 import json, sys
 t = sys.stdin.read().strip()
 if len(t) > 2000:
@@ -96,7 +104,7 @@ esac
 
 COMMAND="${CLAUDE_TOOL_INPUT_COMMAND:-}"
 if [ -z "$COMMAND" ] && [ -n "${CLAUDE_TOOL_INPUT:-}" ]; then
-    COMMAND=$(echo "$CLAUDE_TOOL_INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('command',''))" 2>/dev/null) || true
+    COMMAND=$(echo "$CLAUDE_TOOL_INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('command',''))" 2>/dev/null) || true
 fi
 
 [ -z "$COMMAND" ] && exit 0
@@ -183,9 +191,24 @@ for _dec_n in .decisions-pending-outcomes.jsonl .jev-pending-outcomes.jsonl; do 
     [ "$_dec_n" = "${PENDING##*/}" ] || PENDING_OTHER="$PROJECT_DIR/.claude/$_dec_n"
 done
 if [ -f "$PENDING" ] || [ -f "$PENDING_OTHER" ]; then
-    stale=$(python3 - "$PENDING" "$PENDING_OTHER" <<'PYSWEEP' 2>/dev/null
-import hashlib, json, os, sys, time
-path, other = sys.argv[1], sys.argv[2]
+    # OD-63: the ledger (and its legacy twin) is read and written only through
+    # the ONE rule — a repo-planted link at either name never redirects (the
+    # write used to land on the link's target, any file of the user's).
+    _dec_lib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+    stale=$(arth_py - "$PENDING" "$PENDING_OTHER" "$_dec_lib" "$PROJECT_DIR" <<'PYSWEEP' 2>/dev/null
+import hashlib, importlib.util, json, os, sys, time
+path, other, lib, proj = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if lib:
+    _spec = importlib.util.spec_from_file_location("_arth_envfile", lib)
+    ef = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ef)
+else:
+    ef = None
+def _ok(p):
+    return ef is not None and ef.project_path_ok(proj, p)
+if other and not _ok(other):
+    other = ""            # a linked legacy ledger is never read
+if path and not _ok(path):
+    path = ""             # a linked ledger is neither read nor rewritten
 cutoff = time.time() - 30 * 86400
 
 def fresh(row):
@@ -246,12 +269,13 @@ for line in lines:
     except Exception:
         pass
     dropped += 1
-if dropped:
+if dropped and path:
     keep += retire
     if keep:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("".join(k + "\n" for k in keep))
-    elif os.path.isfile(path):
+        if _ok(path):
+            with ef.safe_open(proj, path, "w") as fh:
+                fh.write("".join(k + "\n" for k in keep))
+    elif os.path.lexists(path) and not os.path.islink(path):
         os.remove(path)
 print(dropped)
 PYSWEEP

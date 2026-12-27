@@ -34,7 +34,17 @@ set -euo pipefail
 # paste. Guarded so it never trips `set -e` when the file is absent/unreadable.
 set -a; [ -f "$HOME/.arthai/.env" ] && . "$HOME/.arthai/.env" 2>/dev/null || true; set +a
 
-TOOLKIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
+TOOLKIT_ROOT="$ARTH_SELF_DIR/.."
 MERGE_HELPER="$TOOLKIT_ROOT/scripts/merge-otel-hooks.sh"
 
 # --- Colors ---
@@ -191,10 +201,10 @@ ok "curl available"
 step "2/6  Check Arth engine"
 
 arth_reachable=0
-health_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$ENDPOINT/api/health" 2>/dev/null || echo 000)"
+health_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 --url "$ENDPOINT/api/health" 2>/dev/null || echo 000)"
 if [[ "$health_code" =~ ^2[0-9][0-9]$ ]]; then
     # Verify it's actually arth (not just any service on that port) by probing /api/projects
-    projects_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$ENDPOINT/api/projects" 2>/dev/null || echo 000)"
+    projects_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 --url "$ENDPOINT/api/projects" 2>/dev/null || echo 000)"
     if [[ "$projects_code" =~ ^2[0-9][0-9]$ ]]; then
         arth_reachable=1
         ok "arth engine reachable at $ENDPOINT (health=$health_code, projects=$projects_code)"
@@ -278,11 +288,11 @@ elif [ $DRY_RUN -eq 1 ]; then
     info "DRY-RUN: would POST $ENDPOINT/api/projects (name=$PROJECT_NAME path=$TARGET)"
 else
     # Build request body and POST. Arth's POST /api/projects is idempotent by path.
-    body="$(python3 -c "
-import json
-print(json.dumps({'name': '$PROJECT_NAME', 'path': '$TARGET', 'slug': '$SESSION_SLUG'}))
-")"
-    if resp="$(curl -sS --max-time 5 -X POST -H 'Content-Type: application/json' -d "$body" "$ENDPOINT/api/projects" 2>&1)"; then
+    body="$(python3 -I -c "
+import json, sys
+print(json.dumps({'name': sys.argv[1], 'path': sys.argv[2], 'slug': sys.argv[3]}))
+" "$PROJECT_NAME" "$TARGET" "$SESSION_SLUG")"
+    if resp="$(curl -sS --max-time 5 -X POST -H 'Content-Type: application/json' -d "$body" --url "$ENDPOINT/api/projects" 2>&1)"; then
         ok "project registered: $resp"
     else
         warn "registration returned non-zero (arth may not support /api/projects POST yet)"
@@ -319,7 +329,7 @@ else
                 -H 'Content-Type: application/x-ndjson' \
                 -H "X-Project-Path: $TARGET" \
                 --data-binary "@$jsonl" \
-                "$ENDPOINT/api/ingest/jsonl" >/dev/null 2>&1; then
+                --url "$ENDPOINT/api/ingest/jsonl" >/dev/null 2>&1; then
                 backfilled=$((backfilled + 1))
             else
                 failed=$((failed + 1))
@@ -335,7 +345,7 @@ else
             if curl -sS --max-time 5 -X POST \
                 -H 'Content-Type: application/json' \
                 -d "{\"path\":\"$TARGET\"}" \
-                "$ENDPOINT/api/projects/scan" >/dev/null 2>&1; then
+                --url "$ENDPOINT/api/projects/scan" >/dev/null 2>&1; then
                 ok "arth scan triggered — historical sessions will import asynchronously"
             else
                 warn "scan endpoint also unavailable — arth's parser may need to be invoked manually:"

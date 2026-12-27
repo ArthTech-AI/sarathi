@@ -44,7 +44,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -77,9 +77,9 @@ rung of the 3-rung ladder (full contract: `skills/_lib/arth-memory-tier05.md`).
 Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Context below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Context below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph Context below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -97,8 +97,7 @@ On success: prepend the result under `## Compiled Memory Context
 **Tier 0.5 — Knowledge Graph (fallback rung — fires when arth-memory is
 absent, unhealthy, or returned nothing above; fast, ranked):**
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 if [ -f "$KG_SCRIPT" ]; then
     kg_result=$("$KG_SCRIPT" "CI failure {error keywords from logs}" --top 10 --threshold 0.3 2>/dev/null)
     # Surfaces: past CI failure patterns, known flaky tests, conventions
@@ -192,7 +191,7 @@ TRIAGE_LINE="${TRIAGE_LINES##*$'\n'}"
 If `$TRIAGE_LINE` is non-empty, `TOKEN` is `decision=` + the text after `TEST TRIAGE (decisions): ` (most recent line wins) and `IDS` is `{}` (the hook's row already exists; no back-fill from here). Otherwise:
 
 ```bash
-DECISION=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" triage --mode "$DECISIONS_MODE_RESOLVED" --skill ci-fix --step 5 --runner "$RUNNER" --command "$FAILED_CMD" --exit "$FAILED_EXIT" --output "$CI_LOG_TAIL" --is-ci)
+DECISION=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" triage --mode "$DECISIONS_MODE_RESOLVED" --skill ci-fix --step 5 --runner "$RUNNER" --command "$FAILED_CMD" --exit "$FAILED_EXIT" --output "$CI_LOG_TAIL" --is-ci)
 TOKEN="${DECISION%%$'\n'*}"
 IDS="${DECISION#*ids=}"
 ```
@@ -208,7 +207,7 @@ IDS="${DECISION#*ids=}"
 The rerun is not one of the 3 attempts; the 3-attempt structure below is untouched. After the rerun completes (either result), back-fill the row — only when `$IDS` is not `{}`:
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome triage --ids "$IDS" --rerun "{passed|failed}"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome triage --ids "$IDS" --rerun "{passed|failed}"
 ```
 
 ## Mode Detection
@@ -225,7 +224,7 @@ Parse from arguments:
 Resolve the Arth Decisions mode after the mode/arguments above are parsed and before the A1 mode line prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent):
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `off`); the gates arrive in later phases and must read `DECISIONS_MODE_RESOLVED` rather than re-resolving. The A1 mode line prints `· Arth Decisions: {DECISIONS_MODE_RESOLVED}` on every variant, and the routing trace's `Why:` line carries `Arth Decisions: {DECISIONS_MODE_RESOLVED}` whenever it is not `off`.
@@ -235,7 +234,7 @@ This is the only Arth Decisions call in Phase 0 (a missing wrapper resolves to `
 Minimal dim-line form per `skills/_lib/mode-line.md` (one dominant flow, no ladder): increment usage and print one line.
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment ci-fix)
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment ci-fix)
 ```
 
 ```
@@ -490,8 +489,7 @@ read only matches (Tier 2). Skip gracefully if missing. Only write back when som
   + `kg-write.sh domain "CI exhaustion: {slug} — {root_cause}" "ci-fix"`
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_WRITE" ] && "$KG_WRITE" domain "{one-line summary}" "ci-fix"
 ```
 
@@ -599,8 +597,8 @@ To prevent this, `/ci-fix` persists attempt state to `.claude/monitors/.ci-fix-s
 
 This ensures the 3-attempt guard persists across Monitor-triggered sessions.
 
-Use the shared `skills/_lib/shipping.py` helper (plugin: `$CLAUDE_PLUGIN_ROOT/skills/_lib/`,
-compiled project: `.claude/skills/_lib/`) for deterministic retry state on both hosts.
+Use the shared `skills/_lib/shipping.py` helper (under the one toolkit root, OD-60:
+`$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/shipping.py`) for deterministic retry state on both hosts.
 Run `--project <root> status --branch <branch>`, then `begin --branch <branch>
 --error "<actual summary>"` before each attempt. It shares the state above and its
 `.ci-fix-state.lock` directory, preserves authored fields and refuses exhausted/corrupt

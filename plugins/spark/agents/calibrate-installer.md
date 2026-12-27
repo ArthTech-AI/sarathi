@@ -49,7 +49,7 @@ Write custom agents and skills through the toolkit helper:
 ```bash
 cd "${CLAUDE_PROJECT_DIR:-$(pwd -P)}" || exit 1
 ROOT="$PWD"
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/agents/<name>.md" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -149,13 +149,9 @@ those files (symlinks included).
 
 ```bash
 TCLI=""
-if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
-  for c in "$CLAUDE_PLUGIN_ROOT/commands/toolkit-cli.sh" \
-      "$CLAUDE_PLUGIN_ROOT/skills/calibrate/toolkit-cli.sh"; do
-    [ -f "$c" ] && { TCLI="$c"; break; }; done
-fi
-[ -z "$TCLI" ] && [ -f "$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh" ] \
-  && TCLI="$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh"
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/toolkit-cli.sh" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/calibrate/toolkit-cli.sh"; do
+  [ -f "$c" ] && { TCLI="$c"; break; }; done
 if [ -n "$TCLI" ]; then
   bash "$TCLI" setup --both --claude-categories "{merged,approved,categories}" "{project_root}"; rc=$?
 else
@@ -298,13 +294,9 @@ steps while using their own available tools. Then run:
 
 ```bash
 TCLI=""
-if [ -n "$CLAUDE_PLUGIN_ROOT" ]; then
-  for c in "$CLAUDE_PLUGIN_ROOT/commands/toolkit-cli.sh" \
-      "$CLAUDE_PLUGIN_ROOT/skills/calibrate/toolkit-cli.sh"; do
-    [ -f "$c" ] && { TCLI="$c"; break; }; done
-fi
-[ -z "$TCLI" ] && [ -f "$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh" ] \
-  && TCLI="$HOME/.claude-agents/skills/calibrate/toolkit-cli.sh"
+for c in "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/commands/toolkit-cli.sh" \
+    "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/calibrate/toolkit-cli.sh"; do
+  [ -f "$c" ] && { TCLI="$c"; break; }; done
 if [ -n "$TCLI" ]; then
   bash "$TCLI" project-artifacts create "{project_root}" "{draft_json_path}"; rc=$?
 else

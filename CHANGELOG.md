@@ -9,6 +9,22 @@ pull request.
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-27
+
+### Added
+
+- Three read-only review skills:
+  - `/security-review` — deterministic scan (secrets, injection sinks, dangerous APIs, lockfile CVE check) → cheap triage → confirmed findings report with CWE, OWASP and severity.
+  - `/adversarial-pr-review` — pull-request diff → parallel attackers (input, state, error paths, contract) → verified `ATTACK-n` findings.
+  - `/red-team-security-review` — attack-surface map → STRIDE threat hypotheses → validated scenarios with exploitability and a fix hint.
+
+  All three never execute repository code, never post to GitHub, and write their reports to `.claude/findings/`.
+- `--non-interactive` for `/implement`, `/fix`, `/review-pr` and `/qa`: never prompts; documented defaults apply, and a checkpoint with no safe default ends the run with a clear error and non-zero exit.
+
+### Security
+
+- Toolkit hooks, scripts and skills never run, source, follow, or send credentials to anything a cloned repository controls. Toolkit code resolves from the install rather than the project; Python runs isolated and never with the project on `sys.path`; every project-file read or write goes through one path rule that refuses links, `..` components and the project root; `HOME`, `PATH` and `CLAUDE_PROJECT_DIR` are normalised before use.
+
 ## [1.0.4] - 2026-12-12
 
 ### Changed

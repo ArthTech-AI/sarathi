@@ -118,7 +118,7 @@ Restart in dependency order — infrastructure first, then backends, then fronte
 ```bash
 # For native services: use the shared _lib/local-operations.py ownership receipt
 # and graceful stop. Never signal an unverified PID or kill by port.
-python3 <resolved-skills-library>/local-operations.py --project <project-root> --service <service_name> stop
+python3 -I <resolved-skills-library>/local-operations.py --project <project-root> --service <service_name> stop
 
 # For docker services — stop the specific service
 docker compose stop <service_name>

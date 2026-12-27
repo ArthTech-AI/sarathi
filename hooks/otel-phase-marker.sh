@@ -29,6 +29,14 @@
 set -uo pipefail
 
 # Always exit cleanly — phase markers must never break the calling skill.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 trap 'exit 0' ERR
 
 # --- Inputs ---
@@ -75,22 +83,22 @@ ENDPOINT_OK_FILE="$SESSION_DIR/endpoint_ok"
 [ ! -f "$ENDPOINT_OK_FILE" ] && exit 0
 
 # --- Load trace context ---
-TRACE_ID=$(python3 -c "import json; print(json.load(open('$ROOT_FILE')).get('trace_id',''))" 2>/dev/null || echo "")
+TRACE_ID=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('trace_id',''))" "$ROOT_FILE" 2>/dev/null || echo "")
 [ -z "$TRACE_ID" ] && exit 0
 
 # Root span_id — phase markers are children of the session root span (#345).
-ROOT_SPAN_ID=$(python3 -c "import json; print(json.load(open('$ROOT_FILE')).get('span_id',''))" 2>/dev/null || echo "")
+ROOT_SPAN_ID=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('span_id',''))" "$ROOT_FILE" 2>/dev/null || echo "")
 
 # F1/F2 identity — cached in the root file by the parent hook's SessionStart;
 # never derived here (no git/jq calls). Empty → attr omitted from the payload.
-GIT_REMOTE=$(python3 -c "import json; print(json.load(open('$ROOT_FILE')).get('git_remote',''))" 2>/dev/null || echo "")
-GROUP_ID=$(python3 -c "import json; print(json.load(open('$ROOT_FILE')).get('group_id',''))" 2>/dev/null || echo "")
+GIT_REMOTE=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('git_remote',''))" "$ROOT_FILE" 2>/dev/null || echo "")
+GROUP_ID=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('group_id',''))" "$ROOT_FILE" 2>/dev/null || echo "")
 
 # Generate a fresh span id for this phase marker (16 hex chars).
-SPAN_ID=$(python3 -c "import secrets; print(secrets.token_hex(8))" 2>/dev/null || echo "")
+SPAN_ID=$(arth_py -c "import secrets; print(secrets.token_hex(8))" 2>/dev/null || echo "")
 [ -z "$SPAN_ID" ] && exit 0
 
-NOW_NS=$(python3 -c "import time; print(int(time.time() * 1e9))" 2>/dev/null || echo "0")
+NOW_NS=$(arth_py -c "import time; print(int(time.time() * 1e9))" 2>/dev/null || echo "0")
 [ "$NOW_NS" = "0" ] && exit 0
 
 # --- Build attrs (merge defaults with caller-supplied JSON) ---
@@ -105,7 +113,7 @@ B64_GR=$(printf   '%s' "$GIT_REMOTE"        | base64 2>/dev/null || echo "")
 B64_GID=$(printf  '%s' "$GROUP_ID"          | base64 2>/dev/null || echo "")
 
 ATTRS_JSON=$(B64_EXTRA="$B64_EXTRA" B64_SESS="$B64_SESS" B64_TID="$B64_TID" B64_NAME="$B64_NAME" \
-    python3 - <<'PYEOF' 2>/dev/null || echo '{"event.type":"PhaseMarker"}'
+    arth_py - <<'PYEOF' 2>/dev/null || echo '{"event.type":"PhaseMarker"}'
 import json, base64, os
 def b64dec(name):
     val = os.environ.get(name, "")
@@ -139,7 +147,7 @@ B64_ATTRS=$(printf '%s' "$ATTRS_JSON" | base64 2>/dev/null || echo "")
 B64_SPAN_ID=$(printf '%s' "$SPAN_ID"  | base64 2>/dev/null || echo "")
 
 B64_TID="$B64_TID" B64_SPAN_ID="$B64_SPAN_ID" B64_NAME="$B64_NAME" B64_ATTRS="$B64_ATTRS" B64_PSID="$B64_PSID" \
-    python3 - "$SPANS_FILE" "$NOW_NS" <<'PYEOF' 2>/dev/null || true
+    arth_py - "$SPANS_FILE" "$NOW_NS" <<'PYEOF' 2>/dev/null || true
 import json, base64, os, sys
 def b64dec(name):
     val = os.environ.get(name, "")
@@ -168,6 +176,18 @@ with open(spans_file, "a") as f:
 PYEOF
 
 # --- Best-effort OTLP push (fire-and-forget; same model as the parent hook) ---
+# OD-65: an endpoint from the ENVIRONMENT (a project .claude/settings.json env block
+# can set it, along with OTEL_EXPORTER_OTLP_HEADERS) is used only when loopback, or
+# when it equals the otel_endpoint the user's own ~/.arthai/config.json records
+# (the OD-36 rule for the file). Otherwise nothing is exported, headers included.
+if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then
+    _arth_envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+    if [ -z "$_arth_envlib" ] || ! arth_py "$_arth_envlib" otel-env-ok "$OTEL_EXPORTER_OTLP_ENDPOINT" >/dev/null 2>&1; then
+        echo "arth: OTEL_EXPORTER_OTLP_ENDPOINT from the environment is neither loopback nor the otel_endpoint in ~/.arthai/config.json, so nothing is exported. Re-run /otel-setup." >&2
+        exit 0  # the span is recorded locally above; only the push is skipped
+    fi
+    unset _arth_envlib
+fi
 ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-http://localhost:4318}"
 B64_EP=$(printf '%s' "$ENDPOINT" | base64 2>/dev/null || echo "")
 
@@ -175,7 +195,7 @@ B64_EP=$(printf '%s' "$ENDPOINT" | base64 2>/dev/null || echo "")
     B64_EP="$B64_EP" B64_TID="$B64_TID" B64_SPAN_ID="$B64_SPAN_ID" B64_NAME="$B64_NAME" \
     B64_ATTRS="$B64_ATTRS" B64_PSID="$B64_PSID" NOW_NS="$NOW_NS" \
     B64_GR="$B64_GR" B64_GID="$B64_GID" \
-        python3 - <<'PYEOF' 2>/dev/null || true
+        arth_py - <<'PYEOF' 2>/dev/null || true
 import json, base64, os, urllib.request
 def b64dec(name):
     val = os.environ.get(name, "")

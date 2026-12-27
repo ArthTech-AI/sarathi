@@ -33,7 +33,7 @@ CF=(-f "$COMPOSE")
 project_name() {
     local name
     name="$(docker compose --project-directory "$ARTHAI_DIR" "${CF[@]}" config --format json 2>/dev/null \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null || true)"
+        | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null || true)"
     # Fallback: Compose's default project name is the directory name, lowercased,
     # without characters other than [a-z0-9_-] (".arthai" -> "arthai").
     [ -n "$name" ] || name="$(basename "$ARTHAI_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
@@ -89,7 +89,7 @@ cmd_settings() {
         env_ep="$(grep -E '^(export )?OTEL_EXPORTER_OTLP_ENDPOINT=' "$REPO_ROOT/.claude/.arth-otel.env" | head -1 \
             | sed -E 's/^(export )?OTEL_EXPORTER_OTLP_ENDPOINT=//; s/^["'\'']//; s/["'\'']$//' || true)"
     fi
-    python3 - "$SETTINGS" "$product" "$env_ep" <<'PY'
+    python3 -I - "$SETTINGS" "$product" "$env_ep" <<'PY'
 import json, os, shutil, sys, time, urllib.parse
 path, product, env_ep = sys.argv[1], sys.argv[2], sys.argv[3].rstrip("/")
 with open(path) as f:

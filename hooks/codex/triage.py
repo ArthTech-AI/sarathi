@@ -39,6 +39,21 @@ def scoped(root, name):
     return file
 
 
+STATE_FILES = ('.claude/.goals/current.json', '.claude/.workflow-state.json')
+
+
+def state_trusted(root, relative, envfile):
+    """Goal/workflow state is honoured only when this user's toolkit wrote it
+    (OD-36/OD-47): the per-user provenance marker must match. Any error: no."""
+    try:
+        spec = importlib.util.spec_from_file_location('_arth_envfile', str(envfile))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.state_trusted(str(root), str(Path(root) / relative)))
+    except Exception:
+        return False
+
+
 def state(root, name):
     try:
         data = json.loads(read(scoped(root, name)))
@@ -172,8 +187,9 @@ def hint(event, root, env, asset):
         return ''
     if re.match(r'^\s*[/\$]', prompt) or len(prompt.split()) < 3:
         return ''
-    goal = state(root, '.claude/.goals/current.json')
-    workflow = state(root, '.claude/.workflow-state.json')
+    envfile = asset('skills/_lib/arth_envfile.py')
+    goal = state(root, '.claude/.goals/current.json') if state_trusted(root, '.claude/.goals/current.json', envfile) else {}
+    workflow = state(root, '.claude/.workflow-state.json') if state_trusted(root, '.claude/.workflow-state.json', envfile) else {}
     if goal.get('status') == 'active' or workflow.get('mode') == 'autopilot':
         return ''  # Existing workflow owns continuation and pause handling.
     try:

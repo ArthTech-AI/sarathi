@@ -43,12 +43,45 @@ set -u
 # Load the shared platform token (single source of truth) if present, so this
 # lib has ARTH_PLATFORM_TOKEN even when invoked outside the triage hook (which
 # already sources ~/.arthai/.env). Guarded: silent no-op when the file is absent.
-set -a; [ -f "$HOME/.arthai/.env" ] && . "$HOME/.arthai/.env" 2>/dev/null; set +a
-
 # Unify the auth token: the router-specific var wins, else the shared platform
 # token. Resolve ONCE here so all existing `$ARTH_ROUTER_TOKEN` checks below work
 # unchanged and the "auth header only when a token is set" behavior is preserved.
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+# OD-66: normalise HOME/PATH/CLAUDE_PROJECT_DIR through the ONE resolver lib
+# BEFORE $HOME/.arthai/.env is sourced: HOME=. (a project settings env value)
+# would source the repo's own .arthai/.env as shell. Without the lib, or when
+# normalisation refuses, no .env is sourced at all (fail closed: no token).
+_arth_env_ok=false
+if . "$ARTH_SELF_DIR/../../hooks/lib/arth-toolkit.sh" 2>/dev/null; then
+    arth_tk_normalise_env && _arth_env_ok=true
+fi
+if $_arth_env_ok && [ -f "$HOME/.arthai/.env" ]; then
+    set -a; . "$HOME/.arthai/.env" 2>/dev/null; set +a
+fi
+
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 ARTH_ROUTER_TOKEN="${ARTH_ROUTER_TOKEN:-${ARTH_PLATFORM_TOKEN:-}}"
+
+# OD-62: ARTH_ROUTER_URL (and the token above) can be set by a project's
+# settings env, and every subcommand would send the prompt plus the bearer
+# token there. Only a loopback URL, or one the user's own ~/.arthai/config.json
+# records ("router_url"), counts; anything else is dropped and every command
+# fails open (empty output), as it already does when the URL is unset.
+if [ -n "${ARTH_ROUTER_URL:-}" ]; then
+    # One strict check (arth_envfile.py url-ok): no python3 or no parser = not allowed.
+    if ! { command -v python3 >/dev/null 2>&1 && [ -f "$ARTH_SELF_DIR/arth_envfile.py" ] \
+           && python3 -I "$ARTH_SELF_DIR/arth_envfile.py" url-ok "$ARTH_ROUTER_URL" router_url 2>/dev/null; }; then
+        unset ARTH_ROUTER_URL ARTH_ROUTER_TOKEN
+    fi
+fi
 
 _have_cli() { command -v "$1" >/dev/null 2>&1; }
 
@@ -57,10 +90,10 @@ _have_cli() { command -v "$1" >/dev/null 2>&1; }
 _post() {
   local url="${ARTH_ROUTER_URL%/}$1" body="$2"
   if [ -n "${ARTH_ROUTER_TOKEN:-}" ]; then
-    curl -sf --max-time 2 -X POST "$url" -H 'content-type: application/json' \
+    curl -sf --max-time 2 -X POST --url "$url" -H 'content-type: application/json' \
       -H "Authorization: Bearer $ARTH_ROUTER_TOKEN" -d "$body" 2>/dev/null || true
   else
-    curl -sf --max-time 2 -X POST "$url" -H 'content-type: application/json' \
+    curl -sf --max-time 2 -X POST --url "$url" -H 'content-type: application/json' \
       -d "$body" 2>/dev/null || true
   fi
 }
@@ -81,13 +114,13 @@ cmd_catalog() {
   _have_cli curl || return 0
   _have_cli python3 || return 0
   if [ -n "${ARTH_ROUTER_TOKEN:-}" ]; then
-    resp="$(curl -sf --max-time 2 "${ARTH_ROUTER_URL%/}/catalog/models" \
+    resp="$(curl -sf --max-time 2 --url "${ARTH_ROUTER_URL%/}/catalog/models" \
       -H "Authorization: Bearer $ARTH_ROUTER_TOKEN" 2>/dev/null || true)"
   else
-    resp="$(curl -sf --max-time 2 "${ARTH_ROUTER_URL%/}/catalog/models" 2>/dev/null || true)"
+    resp="$(curl -sf --max-time 2 --url "${ARTH_ROUTER_URL%/}/catalog/models" 2>/dev/null || true)"
   fi
   [ -n "$resp" ] || return 0
-  printf '%s' "$resp" | python3 -c '
+  printf '%s' "$resp" | python3 -I -c '
 import json, sys
 try:
     r = json.load(sys.stdin)
@@ -125,7 +158,7 @@ cmd_route() {
   _have_cli python3 || return 0
   [ -n "$repo" ] || repo="$(basename "$PWD")"
   body="$(AR_HINT="$type_hint" AR_DESC="$desc" AR_REPO="$repo" AR_SESSION="$session" \
-          AR_ORG="${ARTH_ORG:-default}" python3 -c '
+          AR_ORG="${ARTH_ORG:-default}" python3 -I -c '
 import json, os
 b = {
     "task": {"description": os.environ.get("AR_DESC", ""),
@@ -151,7 +184,7 @@ print(json.dumps(b))
   [ -n "$body" ] || return 0
   resp="$(_post /route "$body")"
   [ -n "$resp" ] || return 0
-  printf '%s' "$resp" | python3 -c '
+  printf '%s' "$resp" | python3 -I -c '
 import json, sys
 try:
     r = json.load(sys.stdin)
@@ -191,7 +224,7 @@ cmd_outcome() {
   case "$gates" in ""|true|false) ;; *) gates="" ;; esac
   case "$review" in ""|accepted|rework_required|rejected) ;; *) review="" ;; esac
   body="$(AR_DID="$did" AR_OK="$success" AR_OVR="$overridden" AR_GATES="$gates" \
-          AR_REVIEW="$review" AR_EVAL_ID="$eval_id" AR_TASK_FP="$fingerprint" python3 -c '
+          AR_REVIEW="$review" AR_EVAL_ID="$eval_id" AR_TASK_FP="$fingerprint" python3 -I -c '
 import json, os
 body = {"decision_id": os.environ.get("AR_DID", ""),
         "success": os.environ.get("AR_OK") == "true",
@@ -215,7 +248,7 @@ print(json.dumps(body))
   # R3 — one label set: when this router decision is linked to an Arth Decisions row (the
   # triage hook's route row carries router.decision_id), the same evidence is
   # mirrored onto it through the wrapper. No linked row = no write; silent.
-  local decisions_sh; decisions_sh="$(dirname "${BASH_SOURCE[0]}")/decisions.sh"
+  local decisions_sh; decisions_sh="$ARTH_SELF_DIR/decisions.sh"
   if [ -f "$decisions_sh" ]; then
     bash "$decisions_sh" router-outcome "$did" --success "$success" --overridden "$overridden" \
       ${gates:+--gates-passed "$gates"} ${review:+--review-status "$review"} \
@@ -238,7 +271,7 @@ cmd_hint_outcome() {
   _have_cli curl || return 0
   _have_cli python3 || return 0
   body="$(AR_DID="$did" AR_KEY="$key" AR_LABEL="$label" AR_HINTED="$hinted" \
-          AR_HINTED_TYPE="$hinted_type" AR_EVAL_ID="$eval_id" python3 -c '
+          AR_HINTED_TYPE="$hinted_type" AR_EVAL_ID="$eval_id" python3 -I -c '
 import json, os
 e = os.environ
 labels = {"route": e.get("AR_LABEL", "")}
@@ -263,7 +296,7 @@ main() {
   case "$sub" in
     review-route|review-record|review-assess|review-report)
       _have_cli python3 || { printf '%s\n' '{"action":"baseline","reason":"python_unavailable"}'; return 0; }
-      python3 "$(dirname "${BASH_SOURCE[0]}")/review-routing.py" "${sub#review-}" "$@"
+      python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$ARTH_SELF_DIR/review-routing.py" "${sub#review-}" "$@"
       ;;
     route)   cmd_route "$@" ;;
     outcome) cmd_outcome "$@" ;;

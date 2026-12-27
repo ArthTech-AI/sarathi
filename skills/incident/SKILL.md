@@ -26,7 +26,7 @@ interactively too. Never use the Write/Edit tools for these paths.
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/<path>" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -97,18 +97,18 @@ From the description, classify **severity** and **type** immediately.
 Resolve the Arth Decisions mode after the description and the `--decisions` flag are parsed and before the classification output prints (ladder + semantics: `skills/_lib/decisions-guard.md` §3). `DECISIONS_FLAG` is the value of `--decisions` (empty when absent). This is one argument-only command: it never pauses, never prompts and fails open to `off` — nothing here waits on anything, for CRITICAL or any other severity:
 
 ```bash
-DECISIONS_MODE_RESOLVED=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
+DECISIONS_MODE_RESOLVED=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions.sh" mode --decisions "${DECISIONS_FLAG:-}" 2>/dev/null || echo off)
 ```
 
 This is the only `decisions.sh` call in the skill (a missing wrapper resolves to `off`); the gates below read `DECISIONS_MODE_RESOLVED` rather than re-resolving. `--decisions off` beats every project/global setting, including a per-gate `decisions.gates.incident_classify` enforce entry (EC-24). Per-gate overrides and lock demotions are resolved inside `decisions-state.sh`.
 
 ### Arth Decisions classification gate (`incident_classify`)
 
-If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the keyword tables above decide, no Arth Decisions command runs, no scratch file is written). Otherwise write the description, then ask ONE command — no prompt in any mode (contract `skills/_lib/decisions-guard.md` §11; question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/incident/classify.json`: Choice `severity`, Choice `type`):
+If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the keyword tables above decide, no Arth Decisions command runs, no scratch file is written). Otherwise write the description, then ask ONE command — no prompt in any mode (contract `skills/_lib/decisions-guard.md` §11; question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/incident/classify.json`: Choice `severity`, Choice `type`):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" incident_classify --mode "$DECISIONS_MODE_RESOLVED" --skill incident --step 1 --description "$DECISIONS_TMP/description.md" $INCIDENT_ERROR_ARG $INCIDENT_ENV_ARG)
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" incident_classify --mode "$DECISIONS_MODE_RESOLVED" --skill incident --step 1 --description "$DECISIONS_TMP/description.md" $INCIDENT_ERROR_ARG $INCIDENT_ENV_ARG)
 INCIDENT_DECISIONS_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 INCIDENT_DECISIONS_IDS=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^ids=//p')
 ```
@@ -221,13 +221,13 @@ Compiled Memory Context (arth-memory Tier 0.5 — if configured, tried before th
 local Knowledge Graph; full contract: skills/_lib/arth-memory-tier05.md):
   Gate in bash first, one trivial command per line (a compound block trips the
   Bash guard):
-    bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status
+    bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status
       → must print 'configured' — anything else skips straight to the
         Knowledge Graph rung below
     grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env
       → must read ARTH_MEMORY_HEALTH=ok — anything else (or missing file)
         skips to the Knowledge Graph rung below
-    bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key
+    bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key
       → owner/repo, becomes the compile_context scope_key arg
   If both gates pass, call mcp__arth-memory__compile_context with:
     scope_key = the scope-key output above
@@ -243,7 +243,7 @@ local Knowledge Graph; full contract: skills/_lib/arth-memory-tier05.md):
 Tier 0.5 — Knowledge Graph (fallback rung — fires when arth-memory is absent,
 unhealthy, or returned nothing above; fast ranked results):
   Run: "$KG_SCRIPT" '{affected area keywords} {symptoms}' --top 10 --threshold 0.3
-    (KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh" on a plugin install; if that file is missing, .claude/skills/knowledge-graph/kg-query.sh)
+    (KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh", the one toolkit root, OD-60)
   If available: use ranked nodes (past incidents, domain rules, patterns) as primary context
   If unavailable: skip, proceed to Tier 1-2
 
@@ -323,11 +323,11 @@ Before routing to a resolution skill, subject the primary diagnosis to adversari
 | MEDIUM | Any | Full Challenge | 90s | 2 Haiku agents | Same as HIGH |
 | LOW | Any | Full Challenge | 120s | 2 Haiku agents | Extra time, low urgency |
 
-**Arth Decisions consistency pre-check (`incident_consistency` — Phase 3c's gate, asked here because it decides whether 3b runs at all).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the mode table above decides, no Arth Decisions command runs, no scratch file is written). Otherwise write the Phase 3 evidence, then ask ONE command (question file `$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions/incident/consistency.json`, noul `routing_consistent_with_evidence`, act 0.85):
+**Arth Decisions consistency pre-check (`incident_consistency` — Phase 3c's gate, asked here because it decides whether 3b runs at all).** If `DECISIONS_MODE_RESOLVED` is `off`, skip this block entirely — today's behaviour (the mode table above decides, no Arth Decisions command runs, no scratch file is written). Otherwise write the Phase 3 evidence, then ask ONE command (question file `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions/incident/consistency.json`, noul `routing_consistent_with_evidence`, act 0.85):
 
 ```bash
 DECISIONS_TMP=${DECISIONS_TMP:-$(mktemp -d)}
-DECISIONS_OUT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" incident_consistency --mode "$DECISIONS_MODE_RESOLVED" --skill incident --step 3c --evidence "$DECISIONS_TMP/evidence.md")
+DECISIONS_OUT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" incident_consistency --mode "$DECISIONS_MODE_RESOLVED" --skill incident --step 3c --evidence "$DECISIONS_TMP/evidence.md")
 INCIDENT_CONSISTENCY_DECISION=$(printf '%s\n' "$DECISIONS_OUT" | sed -n 's/^decision=//p')
 ```
 
@@ -497,7 +497,7 @@ VERDICT GATE:
 If `DECISIONS_MODE_RESOLVED` is `off`, or `INCIDENT_DECISIONS_IDS` is empty or `{}`, skip this block entirely — today's behaviour. Otherwise, once the verdict is final — PROCEED or MERGE immediately; ESCALATE only after the user's A/B answer (C, "investigate both", has no final routing yet: no call) — back-fill with the severity and type Phase 4 will actually route on, shadow exactly as enforce (US-10):
 
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/decisions-state.sh" outcome incident_classify --ids "$INCIDENT_DECISIONS_IDS" --final-severity "$INCIDENT_FINAL_SEVERITY" --final-type "$INCIDENT_FINAL_TYPE"
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/decisions-state.sh" outcome incident_classify --ids "$INCIDENT_DECISIONS_IDS" --final-severity "$INCIDENT_FINAL_SEVERITY" --final-type "$INCIDENT_FINAL_TYPE"
 ```
 
 `INCIDENT_FINAL_SEVERITY` ∈ `critical|high|medium|low`; `INCIDENT_FINAL_TYPE` ∈ `ci_failure|infrastructure|code_bug|performance|local_ops|data_issue|auth_issue|uncertain` — the verdict's primary (or the user-chosen challenger) hypothesis mapped from the DIAGNOSIS type names; `uncertain` when Phase 4 routes to 4.6 (Unknown / Ambiguous).
@@ -674,8 +674,7 @@ resolved_by: {/sre, /ci-fix, /fix, /restart}
   and the final confidence score.
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -f "$KG_WRITE" ] && "$KG_WRITE" domain "{one-line incident summary}" "incident"
 ```
 

@@ -2303,7 +2303,9 @@ def _stamp_cell_verdict(args, cell_dir: Path, run_id: str, cell_id: str,
     if gates_passed is not None:
         cmd += ["--gates-passed", "true" if gates_passed else "false"]
     try:
-        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        # cwd = the cell (OD-66): decisions.py trusts CLAUDE_PROJECT_DIR only when
+        # it names the cwd or its git root; the cell's log is the project's.
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, cwd=str(cell_dir))
         payload = json.loads((r.stdout or "").strip().splitlines()[-1])
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as exc:
         out.update({"decision_ids": ids, "rows": len(rows),

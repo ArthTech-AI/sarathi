@@ -20,11 +20,20 @@ set -euo pipefail
 # set, decode stdin into them so the rest of this hook is unchanged; callers
 # that set them (the Codex adapter, tests) keep working. `read -t 1`: an
 # inherited stdin that never closes cannot wedge the hook.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+[ "${ARTH_CONSTRAINT_GATE:-advisory}" = blocking ] && _arth_deny=1   # blocking mode is a guard: no toolkit = DENY (OD-61)
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 if [ -z "${CLAUDE_TOOL_INPUT:-}${CLAUDE_TOOL_INPUT_COMMAND:-}${CLAUDE_TOOL_INPUT_FILE_PATH:-}" ] && [ ! -t 0 ]; then
     _hook_stdin=""
     IFS= read -r -d '' -t 1 _hook_stdin || true
     if [ -n "$_hook_stdin" ] && command -v python3 >/dev/null 2>&1; then
-        eval "$(printf '%s' "$_hook_stdin" | python3 -c '
+        eval "$(printf '%s' "$_hook_stdin" | arth_py -c '
 import json, shlex, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -72,7 +81,7 @@ if [ "${CLAUDE_HOOK_EVENT_NAME:-}" = "PreToolUse" ]; then
         local rc=$?
         exec 1>&3 3>&-
         if [ "$rc" -eq 0 ] && [ -s "$_ctx_buf" ]; then
-            python3 -c '
+            arth_py -c '
 import json, sys
 t = sys.stdin.read().strip()
 if t:
@@ -97,8 +106,8 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 # Locate the arth-memory lib (repo-local install first, then plugin root).
 # Not installed → not our concern, add zero friction.
-MEM_LIB="$PROJECT_DIR/.claude/skills/_lib/arth-memory.sh"
-[ -f "$MEM_LIB" ] || MEM_LIB="${CLAUDE_PLUGIN_ROOT:-}/skills/_lib/arth-memory.sh"
+# Toolkit copies only, never the project's .claude/ (a cloned repo could plant one).
+MEM_LIB="$(arth_tk_path skills/_lib/arth-memory.sh)"
 [ -f "$MEM_LIB" ] || exit 0
 
 # Mirror of the lib's cmd_mode inputs (env override > marker > config.json):
@@ -115,7 +124,7 @@ fi
 # Extract file path from tool input
 FILE_PATH="${CLAUDE_TOOL_INPUT_FILE_PATH:-}"
 if [ -z "$FILE_PATH" ] && [ -n "${CLAUDE_TOOL_INPUT:-}" ]; then
-    FILE_PATH=$(echo "$CLAUDE_TOOL_INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('file_path',''))" 2>/dev/null) || true
+    FILE_PATH=$(echo "$CLAUDE_TOOL_INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('file_path',''))" 2>/dev/null) || true
 fi
 
 [ -z "$FILE_PATH" ] && exit 0
@@ -123,7 +132,7 @@ fi
 # Short summary of the new content (Edit → new_string, Write → content)
 SUMMARY=""
 if [ -n "${CLAUDE_TOOL_INPUT:-}" ]; then
-    SUMMARY=$(echo "$CLAUDE_TOOL_INPUT" | python3 -c "
+    SUMMARY=$(echo "$CLAUDE_TOOL_INPUT" | arth_py -c "
 import json, sys
 d = json.load(sys.stdin)
 text = d.get('new_string') or d.get('content') or ''

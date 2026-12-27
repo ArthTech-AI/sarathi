@@ -14,12 +14,22 @@ set -euo pipefail
 # Constants
 # ============================================================================
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 KB_DIR=".claude/knowledge/shared"
 GRAPH_DIR=".claude/knowledge/graph"
 GRAPH_FILE="${GRAPH_DIR}/graph.jsonl"
 DIAGRAM_DIR=".claude/knowledge/diagrams"
 
-SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKILL_DIR="$ARTH_SELF_DIR"
 RENDER_PY="${SKILL_DIR}/render.py"
 KG_INGEST="${SKILL_DIR}/../knowledge-graph/kg-ingest.sh"
 
@@ -156,16 +166,26 @@ fi
 # Check graph file has nodes
 # ============================================================================
 
+# Never read or write through a link a repo planted (hostile-repo pass, #789): every
+# directory and default output on the path must be real (an explicit --output is the
+# caller's own choice).
+for _kd in .claude .claude/knowledge "$GRAPH_DIR" "$GRAPH_FILE" "$DIAGRAM_DIR" \
+           "$DIAGRAM_DIR/kb-architecture.mmd" "$DIAGRAM_DIR/kb-architecture.dot" "$DIAGRAM_DIR/kb-architecture.svg"; do
+    if [[ -L "$_kd" ]]; then
+        echo "Error: $_kd is a symbolic link; the diagram is not built through it" >&2
+        exit 1
+    fi
+done
 if [[ ! -f "$GRAPH_FILE" ]]; then
     echo "Error: graph.jsonl not found at ${GRAPH_FILE}. Run kg-ingest.sh first." >&2
     exit 3
 fi
 
 # Count data lines (skip header line with _schema)
-NODE_COUNT=$(python3 -c "
+NODE_COUNT=$(python3 -I -c "
 import json, sys
 count = 0
-with open('${GRAPH_FILE}') as f:
+with open(sys.argv[1]) as f:
     for line in f:
         line = line.strip()
         if not line:
@@ -177,7 +197,7 @@ with open('${GRAPH_FILE}') as f:
         if '_schema' not in obj and 'id' in obj:
             count += 1
 print(count)
-" 2>/dev/null || echo 0)
+" "$GRAPH_FILE" 2>/dev/null || echo 0)
 
 if [[ "$NODE_COUNT" -eq 0 ]]; then
     echo "Error: knowledge graph has 0 nodes. Fix: add ## / ### headings to files in .claude/knowledge/shared/." >&2
@@ -205,10 +225,10 @@ OUT_SVG="${OUT_BASE}.svg"
 # ============================================================================
 
 if [[ "$FORMAT" == "mermaid" ]]; then
-    python3 "$RENDER_PY" mermaid < "$GRAPH_FILE" > "$OUT_MMD"
+    python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$RENDER_PY" mermaid < "$GRAPH_FILE" > "$OUT_MMD"
     echo "Diagram written: ${OUT_MMD} (${NODE_COUNT} nodes)"
 else
-    python3 "$RENDER_PY" dot < "$GRAPH_FILE" > "$OUT_DOT"
+    python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$RENDER_PY" dot < "$GRAPH_FILE" > "$OUT_DOT"
     echo "Diagram written: ${OUT_DOT} (${NODE_COUNT} nodes)"
     # Best-effort SVG via system `dot`
     if command -v dot &>/dev/null; then
@@ -228,7 +248,7 @@ if [[ -n "$PUSH_ADAPTER" ]]; then
         echo "Error: adapter registry not found at ${ADAPTER_REGISTRY}" >&2
         exit 1
     fi
-    python3 - "$PUSH_ADAPTER" "$GRAPH_FILE" "$SKILL_DIR" <<'PYEOF'
+    python3 -I - "$PUSH_ADAPTER" "$GRAPH_FILE" "$SKILL_DIR" <<'PYEOF'
 import sys, os, json
 
 adapter_name = sys.argv[1]

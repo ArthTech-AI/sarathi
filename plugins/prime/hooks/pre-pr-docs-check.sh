@@ -34,7 +34,7 @@ fi
 
 # Find new skill/agent/hook files added since BASE_REF
 NEW_ITEMS=$(git -C "$PROJECT_DIR" diff "$BASE_REF"...HEAD --name-only --diff-filter=A 2>/dev/null \
-    | grep -E "^skills/.*/SKILL\.md$|^agents/.*\.md$|^hooks/.*\.sh$" || true)
+    | grep -E "^skills/.*/SKILL\.md$|^agents/.*\.md$|^hooks/[^/]*\.sh$" || true)   # hooks/lib/* is shared library code, not a registered hook
 
 # Items registered in internal.manifest are intentionally not customer-facing —
 # they get internal docs (release notes + architecture guide) instead of

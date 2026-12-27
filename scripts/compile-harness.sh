@@ -18,7 +18,17 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
+SCRIPT_DIR="$ARTH_SELF_DIR/.."
 MANIFEST="$SCRIPT_DIR/portable.manifest"
 HARNESS=""
 OUT_BASE="$SCRIPT_DIR/dist/harness"
@@ -45,7 +55,7 @@ esac
 for h in $HARNESSES; do
     OUT="$OUT_BASE/$h"
     [ "$DRY" = 1 ] || mkdir -p "$OUT"
-    count=$(MANIFEST="$MANIFEST" SKILL_ROOT="$SCRIPT_DIR" OUT="$OUT" HARNESS="$h" DRY="$DRY" python3 - <<'PY'
+    count=$(MANIFEST="$MANIFEST" SKILL_ROOT="$SCRIPT_DIR" OUT="$OUT" HARNESS="$h" DRY="$DRY" python3 -I - <<'PY'
 import json, os, re, shutil, sys
 
 manifest = os.environ["MANIFEST"]

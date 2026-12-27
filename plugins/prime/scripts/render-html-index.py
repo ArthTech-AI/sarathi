@@ -57,6 +57,11 @@ def _resolve_project_dir(arg: str | None) -> Path:
 
 
 def _read_text(p: Path) -> str:
+    # A link inside the project is never followed (hostile-repo pass, #789): a
+    # committed `.claude/plans/x.md -> ~/.ssh/config` would copy that file into
+    # the index page.
+    if p.is_symlink():
+        return ""
     try:
         return p.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -902,9 +907,20 @@ def render_index(project: Path) -> Path:
 </html>
 """
     out = project / ".claude" / "html-index.html"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page, encoding="utf-8")
+    _write_no_follow(out, page)
     return out
+
+
+def _write_no_follow(out: Path, text: str) -> None:
+    """Write OUT, never through a link a repo planted at OUT or its directory
+    (hostile-repo pass, #789): a committed `.claude/html-index.html -> ~/.zshrc`
+    must not be overwritten."""
+    if out.parent.is_symlink():
+        raise OSError(f"{out.parent} is a symbolic link")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
 
 
 def main(argv: list[str]) -> int:

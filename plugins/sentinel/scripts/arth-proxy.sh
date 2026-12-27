@@ -30,16 +30,26 @@
 # Exit codes: 0 ok · 1 failed (not running / unhealthy / verify failed) · 2 usage · 3 python3 missing
 set -uo pipefail
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 PROXY_DIR="${HOME}/.arthai/proxy"
 PID_FILE="${PROXY_DIR}/proxy.pid"
 LOG_FILE="${PROXY_DIR}/proxy.log"
 ERR_FILE="${PROXY_DIR}/proxy.err"
 CONFIG_JSON="${PROXY_DIR}/config.json"
-SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SELF="$ARTH_SELF_DIR/$(basename "${ARTH_SELF_DIR}/$(basename "$0")")"
 PY="$(dirname "$SELF")/lib/arth_proxy.py"
 DEFAULT_PORT="${ARTH_PROXY_PORT:-4000}"
 
-usage() { sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "${ARTH_SELF_DIR}/$(basename "$0")" | sed 's/^# \{0,1\}//'; }
 
 [ -f "$PY" ] || { echo "arth-proxy.sh: missing $PY" >&2; exit 3; }
 command -v python3 >/dev/null 2>&1 || { echo "arth-proxy.sh: python3 not found" >&2; exit 3; }
@@ -83,7 +93,7 @@ cmd_start() {
     [ -f "$CONFIG_JSON" ] || echo "arth-proxy: note — $CONFIG_JSON not found; Claude passes through, every provider model is refused until you run: scripts/provider-registry.sh generate" >&2
 
     # Detached from this shell. Request lines go to proxy.log; startup failures to proxy.err.
-    nohup python3 "$PY" serve --port "$port" --log "$LOG_FILE" ${extra[@]+"${extra[@]}"} >"$ERR_FILE" 2>&1 &
+    nohup python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$PY" serve --port "$port" --log "$LOG_FILE" ${extra[@]+"${extra[@]}"} >"$ERR_FILE" 2>&1 &
     local pid=$!
     echo "$pid $port" > "$PID_FILE"
 
@@ -122,7 +132,7 @@ cmd_stop() {
 }
 
 cmd_status_line() { # $1 = port
-    health "$1" 2 | python3 -c '
+    health "$1" 2 | python3 -I -c '
 import json, sys
 h = json.load(sys.stdin)
 names = [p["name"] for p in h["admitted_providers"]]
@@ -138,12 +148,12 @@ print("  main loop + safety classifier stay on Claude: " + ("yes" if h["guard"][
 
 cmd_status() {
     if ! read_pid; then
-        echo "arth-proxy: not running — start it: bash \"${BASH_SOURCE[0]}\" start"
+        echo "arth-proxy: not running — start it: bash \"${ARTH_SELF_DIR}/$(basename "$0")\" start"
         return 1
     fi
     local body
     if ! body="$(health "$PORT" 2)"; then
-        echo "arth-proxy: pid $PID is alive but /health on port $PORT does not answer — restart it: bash \"${BASH_SOURCE[0]}\" restart"
+        echo "arth-proxy: pid $PID is alive but /health on port $PORT does not answer — restart it: bash \"${ARTH_SELF_DIR}/$(basename "$0")\" restart"
         return 1
     fi
     if [ "${1:-}" = "--json" ]; then
@@ -171,16 +181,16 @@ cmd_verify() {
     [ $# -ge 1 ] || { echo "usage: arth-proxy.sh verify <provider>/<model id>" >&2; return 2; }
     local port="$DEFAULT_PORT"
     read_pid && port="$PORT"
-    python3 "$PY" verify "$1" --port "$port"
+    python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$PY" verify "$1" --port "$port"
 }
 
 cmd_settings() {
     local action="${1:-}" port="$DEFAULT_PORT"
     read_pid && port="$PORT"
     case "$action" in
-        show)   python3 "$PY" settings show --model "${2:-}" --port "$port" ;;
-        apply)  python3 "$PY" settings apply --model "${2:-}" --project "${3:-$PWD}" --port "$port" --script "$SELF" ;;
-        remove) python3 "$PY" settings remove ;;
+        show)   python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$PY" settings show --model "${2:-}" --port "$port" ;;
+        apply)  python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$PY" settings apply --model "${2:-}" --project "${3:-$PWD}" --port "$port" --script "$SELF" ;;
+        remove) python3 -I -c 'import os,runpy,sys; p=os.path.realpath(sys.argv[1]); sys.path.insert(0,os.path.dirname(p)); sys.argv=sys.argv[1:]; runpy.run_path(p, run_name="__main__")' "$PY" settings remove ;;
         *) echo "usage: arth-proxy.sh settings show|apply <provider>/<model id> [project] | settings remove" >&2; return 2 ;;
     esac
 }

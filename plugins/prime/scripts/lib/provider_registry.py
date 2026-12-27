@@ -415,7 +415,8 @@ def read_posture(home: Path) -> str:
         return "single"                      # EC-5, EC-6
     if v == "central":
         return "central"
-    if v is not None and v != "single":
+    # "cloud" (/otel-setup Cloud) is a single-machine posture for providers.
+    if v is not None and v not in ("single", "cloud"):
         print(f"provider-registry: unrecognized posture {v!r} — treating as 'single'", file=sys.stderr)
     return "single"
 

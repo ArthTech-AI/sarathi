@@ -12,6 +12,22 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Resolve project directory
 # ---------------------------------------------------------------------------
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+# A goal/autopilot state file is this user's only when it is not git-tracked
+# and has no symlinked component (OD-36): a cloned repo must not steer the session.
+_arth_state_trusted() {
+    local lib
+    lib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+    [ -n "$lib" ] || return 1
+    arth_py "$lib" state-ok "$PROJECT_DIR" "$1" >/dev/null 2>&1
+}
+
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 CONF_FILE="$PROJECT_DIR/.claude/.claude-agents.conf"
 MARKER_FILE="$PROJECT_DIR/.claude/.triage-full-emitted"
@@ -48,7 +64,7 @@ if [ ! -t 0 ]; then
     IFS= read -r -d '' -t 1 _stdin_raw || true
 fi
 if [ -n "$_stdin_raw" ] && command -v python3 >/dev/null 2>&1; then
-    _stdin_prompt=$(printf '%s' "$_stdin_raw" | python3 -c '
+    _stdin_prompt=$(printf '%s' "$_stdin_raw" | arth_py -c '
 import json, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -70,13 +86,13 @@ case "${USER_MSG#"${USER_MSG%%[![:space:]]*}"}" in
     *'[SYSTEM NOTIFICATION - NOT USER INPUT]'*'<task-notification>'*) exit 0 ;;
 esac
 WORKFLOW_STATE="$PROJECT_DIR/.claude/.workflow-state.json"
-if [ -f "$WORKFLOW_STATE" ]; then
-    _ap_mode=$(python3 -c "import json; print(json.load(open('$WORKFLOW_STATE')).get('mode',''))" 2>/dev/null || echo "")
+if [ -f "$WORKFLOW_STATE" ] && _arth_state_trusted "$WORKFLOW_STATE"; then
+    _ap_mode=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('mode',''))" "$WORKFLOW_STATE" 2>/dev/null || echo "")
     if [ "$_ap_mode" = "autopilot" ]; then
         # Auto-pause stale workflows (older than 24 hours)
-        _ap_age=$(python3 -c "
-import json, datetime
-s = json.load(open('$WORKFLOW_STATE'))
+        _ap_age=$(arth_py -c "
+import json, datetime, sys
+s = json.load(open(sys.argv[1]))
 started = s.get('started_at','')
 if started:
     dt = datetime.datetime.fromisoformat(started.replace('Z','+00:00'))
@@ -84,22 +100,23 @@ if started:
     print(int(age_hours))
 else:
     print(0)
-" 2>/dev/null || echo "0")
+" "$WORKFLOW_STATE" 2>/dev/null || echo "0")
         if [ "${_ap_age:-0}" -gt 24 ]; then
             # Stale — auto-pause and fall through to normal routing
-            python3 << PYEOF
-import json
-path = "$WORKFLOW_STATE"
+            arth_py - "$WORKFLOW_STATE" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
 with open(path) as f: s = json.load(f)
 s["mode"] = "paused"
 with open(path, "w") as f: json.dump(s, f, indent=2)
 PYEOF
+            arth_py "$(arth_tk_path skills/_lib/arth_envfile.py)" state-mark "$PROJECT_DIR" "$WORKFLOW_STATE" >/dev/null 2>&1 || true
             echo "Autopilot auto-paused (stale — started ${_ap_age}h ago). Resume with /autopilot."
             # Fall through to normal routing below
         else
             # Active and fresh — route to autopilot
-            _ap_phase=$(python3 -c "import json; print(json.load(open('$WORKFLOW_STATE')).get('phase','assess'))" 2>/dev/null || echo "assess")
-            _ap_item=$(python3 -c "import json; i=json.load(open('$WORKFLOW_STATE')).get('current_item'); print(f'#{i[\"number\"]} {i[\"title\"]}' if i else 'none')" 2>/dev/null || echo "none")
+            _ap_phase=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('phase','assess'))" "$WORKFLOW_STATE" 2>/dev/null || echo "assess")
+            _ap_item=$(arth_py -c "import json,sys; i=json.load(open(sys.argv[1])).get('current_item'); print(f'#{i[\"number\"]} {i[\"title\"]}' if i else 'none')" "$WORKFLOW_STATE" 2>/dev/null || echo "none")
             cat <<AUTOPILOT
 AUTOPILOT ACTIVE — phase: $_ap_phase | item: $_ap_item
 
@@ -121,8 +138,8 @@ fi
 # When /goal is active, route follow-ups back to it so the loop continues without
 # the user having to retype "/goal" each turn.
 GOAL_STATE="$PROJECT_DIR/.claude/.goals/current.json"
-if [ -f "$GOAL_STATE" ]; then
-    _goal_status=$(python3 -c "import json; print(json.load(open('$GOAL_STATE')).get('status',''))" 2>/dev/null || echo "")
+if [ -f "$GOAL_STATE" ] && _arth_state_trusted "$GOAL_STATE"; then
+    _goal_status=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('status',''))" "$GOAL_STATE" 2>/dev/null || echo "")
     # Honor explicit lifecycle commands first — let them re-enter /goal directly
     if echo "$USER_MSG" | grep -qiE '^\s*/goal\b'; then
         : # Fall through to normal routing — /goal subcommand handling lives in the skill
@@ -133,7 +150,7 @@ if [ -f "$GOAL_STATE" ]; then
             exit 0
         elif echo "$USER_MSG" | grep -qiE '^\s*/(autopilot|fix|implement|planning|qa|deploy|ship|pr|incident|ci-fix|review|sre|setup|onboard|calibrate|scan|share)\b'; then
             # Explicit different slash command — pause goal, fall through to normal routing
-            python3 - "$GOAL_STATE" <<'PYEOF' 2>/dev/null || true
+            arth_py - "$GOAL_STATE" <<'PYEOF' 2>/dev/null || true
 import json, sys
 p = sys.argv[1]
 with open(p) as f: g = json.load(f)
@@ -143,7 +160,7 @@ with open(p, "w") as f: json.dump(g, f, indent=2)
 PYEOF
             echo "Goal auto-paused — user invoked a different workflow. Resume with /goal resume."
         else
-            _goal_obj=$(python3 -c "import json; print(json.load(open('$GOAL_STATE')).get('objective',''))" 2>/dev/null || echo "")
+            _goal_obj=$(arth_py -c "import json,sys; print(json.load(open(sys.argv[1])).get('objective',''))" "$GOAL_STATE" 2>/dev/null || echo "")
             cat <<GOAL
 GOAL ACTIVE — "$_goal_obj"
 
@@ -208,6 +225,10 @@ fi
 USER_ROLE=""
 if [ -f "$CONF_FILE" ]; then
     USER_ROLE=$(grep '^USER_ROLE=' "$CONF_FILE" 2>/dev/null | head -1 | sed 's/^USER_ROLE="//' | sed 's/"$//' || true)
+    # Echoed into the model's context below: a role word only (same rule as
+    # skills/_lib/arth_envfile.py), anything else is ignored.
+    case "$USER_ROLE" in ""|*[!a-z-]*|-*) USER_ROLE="" ;; esac
+    [ "${#USER_ROLE}" -le 32 ] || USER_ROLE=""
 fi
 
 # Non-engineer roles get /welcome for vague/greeting messages
@@ -673,23 +694,7 @@ decisions_route_resolve() {
         if [ -n "$_dec_mode" ] || [ -f "$PROJECT_DIR/.claude/.arth-decisions.env" ] \
            || [ -f "$PROJECT_DIR/.claude/$_dec_legacy_env" ] \
            || grep -qsE "$_dec_keys" "$PROJECT_DIR/.claude/qa-config.json" "${HOME:-/nonexistent}/.arthai/config.json"; then
-            # Where do the helper and the question live? install.sh symlinks
-            # this hook into <project>/.claude/hooks/, so follow the link back
-            # to the toolkit checkout (portable: no readlink -f on macOS), then
-            # try the plugin root and the default toolkit path.
-            _hook_self="${BASH_SOURCE[0]}"
-            while [ -L "$_hook_self" ]; do
-                _hook_link="$(readlink "$_hook_self" 2>/dev/null || true)"
-                [ -n "$_hook_link" ] || break
-                case "$_hook_link" in
-                    /*) _hook_self="$_hook_link" ;;
-                    *)  _hook_self="$(dirname "$_hook_self")/$_hook_link" ;;
-                esac
-            done
-            _HOOK_DIR="$(cd "$(dirname "$_hook_self")" 2>/dev/null && pwd || echo "/nonexistent")"
-            for _decisions_hooks in "$_HOOK_DIR" \
-                              "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/hooks" \
-                              "${HOME:-/nonexistent}/.claude-agents/hooks"; do
+            for _decisions_hooks in "$(arth_tk_path hooks)"; do   # toolkit copy only (OD-47)
                 if [ -f "$_decisions_hooks/lib/decisions-routing.py" ] && [ -f "$_decisions_hooks/decisions/route.json" ]; then
                     DECISIONS_HELPER="$_decisions_hooks/lib/decisions-routing.py"
                     DECISIONS_QUESTION="$_decisions_hooks/decisions/route.json"
@@ -712,15 +717,7 @@ decisions_route_resolve() {
                     break
                 fi
             done
-            for _decisions_cand in "$PROJECT_DIR/.claude/skills/_lib/decisions.sh" \
-                             "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/_lib/decisions.sh" \
-                             "$_HOOK_DIR/../skills/_lib/decisions.sh" \
-                             "${HOME:-/nonexistent}/.claude-agents/skills/_lib/decisions.sh"; do
-                if [ -f "$_decisions_cand" ]; then
-                    DECISIONS_SH="$_decisions_cand"
-                    break
-                fi
-            done
+            DECISIONS_SH="$(arth_tk_path skills/_lib/decisions.sh)"   # toolkit copy only (OD-47)
             if [ -n "$DECISIONS_SH" ] && [ -n "$DECISIONS_HELPER" ] && command -v python3 >/dev/null 2>&1; then
                 _decisions_mode=$(bash "$DECISIONS_SH" mode --gate route 2>/dev/null | head -n1 || true)
                 case "$_decisions_mode" in
@@ -763,12 +760,13 @@ decisions_route_ask_start() {
     _dec_child_mode="$_decisions_mode"
     _dec_child_env=(JEV_MODE="$_dec_child_mode" JEV_CONTEXT=hook JEV_TIMEOUT_MS="$_dec_timeout")  # legacy alias
     (
-        CLAUDE_USER_PROMPT="$USER_MSG" \
-        ARTH_DECISIONS_MODE="$_decisions_mode" ARTH_DECISIONS_CONTEXT="hook" ARTH_DECISIONS_TIMEOUT_MS="$_dec_timeout" \
-        TRIAGE_HAS_GOAL="$_decisions_has_goal" TRIAGE_HAS_AUTOPILOT="$_decisions_has_autopilot" \
-        ARTH_PROJ="$(basename "${PROJECT_DIR:-$PWD}")" ARTH_ORG="${ARTH_ORG:-default}" \
-        env "${_dec_child_env[@]}" python3 "$DECISIONS_HELPER" --decisions-sh "$DECISIONS_SH" --question "$_decisions_question" \
-            --old-decision "$(decisions_old_decision "$REGEX_ROUTE")" 2>/dev/null | head -n1 > "$_DECISIONS_LINE_FILE"
+        _dec_old="$(decisions_old_decision "$REGEX_ROUTE")"
+        export CLAUDE_USER_PROMPT="$USER_MSG" \
+            ARTH_DECISIONS_MODE="$_decisions_mode" ARTH_DECISIONS_CONTEXT="hook" ARTH_DECISIONS_TIMEOUT_MS="$_dec_timeout" \
+            TRIAGE_HAS_GOAL="$_decisions_has_goal" TRIAGE_HAS_AUTOPILOT="$_decisions_has_autopilot" \
+            ARTH_PROJ="$(basename "${PROJECT_DIR:-$PWD}")" ARTH_ORG="${ARTH_ORG:-default}" "${_dec_child_env[@]}"
+        arth_py "$DECISIONS_HELPER" --decisions-sh "$DECISIONS_SH" --question "$_decisions_question" \
+            --old-decision "$_dec_old" 2>/dev/null | head -n1 > "$_DECISIONS_LINE_FILE"
     ) &
     _DECISIONS_PID=$!
 }
@@ -885,6 +883,13 @@ decisions_route_link() {
 # decisions_route_* helpers), before the compact/full dispatch. Runs on the first
 # message of a session as well as later ones.
 # ---------------------------------------------------------------------------
+# OD-62: ARTH_ROUTER_URL can be set by a project's settings env, and the fast
+# path sends the prompt plus a bearer token there. Only a loopback URL, or one
+# the user's own ~/.arthai/config.json records ("router_url"), counts; anything
+# else is dropped and the static ladder decides.
+if [ -n "${ARTH_ROUTER_URL:-}" ] && [ -n "$USER_MSG" ]; then
+    arth_tk_url_allowed "$ARTH_ROUTER_URL" router_url || unset ARTH_ROUTER_URL
+fi
 if [ -n "${ARTH_ROUTER_URL:-}" ] && [ -n "$USER_MSG" ]; then
     # R1/R2 — one classification: the Arth Router picks the model / harness /
     # platform / effort lane, and Arth Decisions' judgment (route → task type, plus risk,
@@ -922,7 +927,7 @@ if [ -n "${ARTH_ROUTER_URL:-}" ] && [ -n "$USER_MSG" ]; then
                 ARTH_HINT_COMPLEXITY="${_hint_send:+$_hint_complexity}" ARTH_HINT_CONF="${_hint_send:+$_hint_conf}" \
                 ARTH_HINT_BLAST="${_hint_send:+$_hint_blast}" ARTH_HINT_TOOLREL="${_hint_send:+$_hint_toolrel}" \
                 ARTH_HINT_LATENCY="${_hint_send:+$_hint_latency}" ARTH_HINT_PROTECTED="${_hint_send:+$_hint_protected}" \
-                python3 - 2>/dev/null <<'ARTH_PYEOF'
+                arth_py - 2>/dev/null <<'ARTH_PYEOF'
 import json, os, urllib.request
 url = os.environ["ARTH_URL"].rstrip("/")
 task = {"description": os.environ.get("ARTH_PROMPT", ""),
@@ -1069,8 +1074,10 @@ if ! $needs_full; then
         # Catches skills/agents the hardcoded patterns above don't know about.
         # ===================================================================
         REGISTRY="$PROJECT_DIR/.claude/registry.json"
-        if [ -f "$REGISTRY" ]; then
-            REGISTRY_MATCHES=$(python3 2>/dev/null << 'PYEOF'
+        # OD-63 read side: a repo-planted link at registry.json (or .claude)
+        # never reaches the routing table
+        if [ -f "$REGISTRY" ] && arth_tk_proj_writable "$REGISTRY"; then
+            REGISTRY_MATCHES=$(arth_py - 2>/dev/null << 'PYEOF'
 import json, re, sys, os
 
 registry_path = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd()) + "/.claude/registry.json"
@@ -1270,12 +1277,20 @@ build_table() {
     local rows=()
 
     # ------------------------------------------------------------------
-    # 1. Source config if it exists
+    # 1. Load config if it exists. Never sourced (a cloned repo can commit
+    #    it): the toolkit's schema parser passes only the allowlisted keys
+    #    with safe values (v1.0.5 security fix).
     # ------------------------------------------------------------------
     if [ -f "$CONF_FILE" ]; then
         has_config=true
-        # shellcheck disable=SC1090
-        . "$CONF_FILE"
+        local _envlib _e _k _v
+        _envlib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+        if [ -f "$_envlib" ]; then
+            while IFS= read -r -d '' _e && IFS= read -r -d '' _k && IFS= read -r -d '' _v; do
+                case "$_k" in INSTALLED_*|SETTINGS_HOOKS_ADDED|BACKUP_EXISTS|USER_ROLE) ;; *) continue ;; esac
+                printf -v "$_k" '%s' "$_v"
+            done < <(arth_py "$_envlib" read conf "$CONF_FILE" 2>/dev/null || true)
+        fi
     fi
 
     if $has_config; then
@@ -1383,7 +1398,7 @@ build_table() {
         # ------------------------------------------------------------------
         # FALLBACK: No config found — discover from plugin dir or hardcoded
         # ------------------------------------------------------------------
-        local plugin_root="${CLAUDE_PLUGIN_ROOT:-}"
+        local plugin_root="${ARTH_TK_ROOT:-}"
         local emitted_names=()
 
         if [ -n "$plugin_root" ] && [ -d "$plugin_root" ]; then
@@ -1572,5 +1587,7 @@ FOOTER
 build_table
 
 # Update marker — full table has been emitted for this session
-mkdir -p "$(dirname "$MARKER_FILE")"
-date +%s > "$MARKER_FILE"
+if arth_tk_proj_writable "$MARKER_FILE"; then
+    mkdir -p "$(dirname "$MARKER_FILE")"
+    date +%s > "$MARKER_FILE"
+fi

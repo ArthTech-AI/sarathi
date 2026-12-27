@@ -15,7 +15,7 @@ Print a status table of all extension packs on disk, cross-referenced against th
 
 1. **Resolve the extension root** in this order:
    - `$CLAUDE_PROJECT_DIR/extensions/` (toolkit dev)
-   - `$CLAUDE_PLUGIN_ROOT/extensions/` (plugin install)
+   - `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/extensions/` (the one toolkit root, OD-60)
    - `.claude/extensions-installed/` (compiled bundle install)
 
    If none exist, print: `No extension packs installed. Add packs under extensions/<domain>/<name>/ — see extensions/PACK-AUTHORING.md.` and exit.
@@ -41,12 +41,11 @@ testing/property-based            disabled   1.0.0     2         aidlc      —
 ## Shared deterministic implementation
 
 Use the host-neutral Python helper for every state read or mutation described above.
-Resolve `extensions.py` from the first existing library: this installation's `skills/_lib/`
-(`$CLAUDE_PLUGIN_ROOT/skills/_lib/` for plugins), project `.claude/skills/_lib/`,
-project `.agents/skills/_lib/`, or toolkit `skills/_lib/`. Run from the actual project:
+Resolve `extensions.py` under the one toolkit root (OD-60; never a copy inside the
+project): `<resolved-library>` = `$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib`. Run from the actual project:
 
 ```text
-python3 <resolved-library>/extensions.py --project <actual-project-root> list
+python3 -I <resolved-library>/extensions.py --project <actual-project-root> list
 ```
 
 Pass user values as separately quoted arguments, never executable shell text. Obtain a

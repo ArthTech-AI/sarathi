@@ -33,7 +33,27 @@ def safe(root, name):
     return file
 
 
+STATE_FILES = ('.claude/.goals/current.json', '.claude/.workflow-state.json')
+
+
+def state_trusted(root, relative, envfile):
+    """Goal/workflow state is honoured only when this user's toolkit wrote it
+    (OD-36/OD-47): the per-user provenance marker must match. Any error: no."""
+    try:
+        spec = importlib.util.spec_from_file_location('_arth_envfile', str(envfile))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.state_trusted(str(root), str(Path(root) / relative)))
+    except Exception:
+        return False
+
+
+ENVFILE = Path(__file__).resolve().parents[2] / 'skills/_lib/arth_envfile.py'
+
+
 def read(root, name):
+    if name in STATE_FILES and not state_trusted(root, name, ENVFILE):
+        return {}
     file = safe(root, name)
     if not file.is_file():
         return {}
@@ -55,6 +75,14 @@ def write(root, name, value):
         os.replace(temporary, file)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    if name in STATE_FILES:
+        try:
+            spec = importlib.util.spec_from_file_location('_arth_envfile', str(ENVFILE))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.state_mark(str(root), str(Path(root) / name))
+        except Exception:
+            pass  # no marker: the state is simply not trusted (fail-secure)
 
 
 class NoRedirect(HTTPRedirectHandler):

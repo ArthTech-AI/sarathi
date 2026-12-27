@@ -191,15 +191,15 @@ If `requirements.txt` contains ML packages, pre-download models:
 
 | Package | Model to pre-download |
 |---------|----------------------|
-| `sentence-transformers` | `python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('<model-name>')"` |
-| `fasttext-langdetect` | `python3 -c "from ftlangdetect import detect; detect('hello')"` |
+| `sentence-transformers` | `python3 -I -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('<model-name>')"` |
+| `fasttext-langdetect` | `python3 -I -c "from ftlangdetect import detect; detect('hello')"` |
 | `transformers` | Check code for `from_pretrained()` calls |
 
 ### Validate
 
 ```bash
 # Python
-source backend/.venv/bin/activate && python3 -c "import app; print('OK')"
+source backend/.venv/bin/activate && python3 -I -c "import app; print('OK')"
 # Node
 cd frontend && npm run build
 ```
@@ -256,7 +256,7 @@ Detect migration tool and run:
 2. Create from template: `cp -n .env.example <env-file>`
 3. Auto-generate what we can (secret keys, webhook secrets):
    ```bash
-   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+   python3 -I -c "import secrets; print(secrets.token_urlsafe(32))"
    ```
 4. Check for placeholders: grep for `=...`, `=sk-ant-...`, `=AAAA...`, `=change-me`
 5. Show status table (per credential)
@@ -279,7 +279,7 @@ curl -s -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" \
   -H "content-type: application/json" \
   https://api.anthropic.com/v1/messages \
   -d '{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}' \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'content' in r else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'content' in r else f'FAIL: {r}')"
 ```
 
 #### OpenAI API Key
@@ -290,7 +290,7 @@ curl -s -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" \
 ```bash
 curl -s -H "Authorization: Bearer $OPENAI_API_KEY" \
   https://api.openai.com/v1/models \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'data' in r else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'data' in r else f'FAIL: {r}')"
 ```
 
 #### Twitter/X API (6 Keys)
@@ -307,14 +307,14 @@ curl -s -H "Authorization: Bearer $OPENAI_API_KEY" \
 ```bash
 curl -s -H "Authorization: Bearer $X_BEARER_TOKEN" \
   "https://api.x.com/2/users/by/username/$X_BOT_USERNAME" \
-  | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['id'])"
+  | python3 -I -c "import sys,json; print(json.load(sys.stdin)['data']['id'])"
 ```
 6. Purchase API credits at developer.x.com → Credits ($5-$500, pay-per-use, never expire)
 
 **Validate:**
 ```bash
 curl -s -H "Authorization: Bearer $X_BEARER_TOKEN" "https://api.x.com/2/users/me" \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print(f'OK: @{r[\"data\"][\"username\"]}' if 'data' in r else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(f'OK: @{r[\"data\"][\"username\"]}' if 'data' in r else f'FAIL: {r}')"
 ```
 
 #### Telegram Bot Token (Free)
@@ -322,7 +322,7 @@ curl -s -H "Authorization: Bearer $X_BEARER_TOKEN" "https://api.x.com/2/users/me
 - **Validate:**
 ```bash
 curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe" \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print(f'OK: @{r[\"result\"][\"username\"]}' if r.get('ok') else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(f'OK: @{r[\"result\"][\"username\"]}' if r.get('ok') else f'FAIL: {r}')"
 ```
 
 #### Stytch Auth
@@ -345,7 +345,7 @@ curl -s "$LIVEKIT_URL" && echo "OK"
 ```bash
 curl -s -H "Authorization: Token $DEEPGRAM_API_KEY" \
   https://api.deepgram.com/v1/projects \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'projects' in r else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'projects' in r else f'FAIL: {r}')"
 ```
 
 #### Stripe
@@ -354,7 +354,7 @@ curl -s -H "Authorization: Token $DEEPGRAM_API_KEY" \
 - **Validate:**
 ```bash
 curl -s -H "Authorization: Bearer $STRIPE_SECRET_KEY" https://api.stripe.com/v1/balance \
-  | python3 -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'available' in r else f'FAIL: {r}')"
+  | python3 -I -c "import sys,json; r=json.load(sys.stdin); print('OK' if 'available' in r else f'FAIL: {r}')"
 ```
 
 #### Sentry (Optional)
@@ -368,7 +368,7 @@ Attempt to import the project's settings/config module to verify all env vars lo
 
 ```bash
 # Python (Pydantic Settings)
-python3 -c "from app.core.config import settings; print('Config OK')"
+python3 -I -c "from app.core.config import settings; print('Config OK')"
 
 # Node (dotenv)
 node -e "require('dotenv').config(); console.log('Config OK')"
@@ -651,7 +651,7 @@ test -d .git && echo "OK"
 test -d backend/.venv 2>/dev/null || test -d node_modules 2>/dev/null || test -d .venv 2>/dev/null
 
 # 3. Infrastructure
-docker compose ps --format json 2>/dev/null | python3 -c "import sys,json; [print(json.loads(l)['Service'], json.loads(l).get('State','?')) for l in sys.stdin]"
+docker compose ps --format json 2>/dev/null | python3 -I -c "import sys,json; [print(json.loads(l)['Service'], json.loads(l).get('State','?')) for l in sys.stdin]"
 
 # 4. Database — attempt to query a table
 # (project-specific — detect from migrations)

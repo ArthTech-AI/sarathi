@@ -60,10 +60,10 @@ If agent/skill directory is missing or empty, report it as an error field and re
 
 ### 0. Resolve the toolkit root (TK)
 
-- **Plugin install** (the usual case): TK = `${CLAUDE_PLUGIN_ROOT}`. Claude Code replaces
-  that text with the plugin's directory, which holds `agents/`, `skills/` and `hooks/`.
-- **Git-clone install**: if that text is still literal, empty, or the directory has no
-  `agents/`, TK = `~/.claude-agents`.
+TK is the ONE resolved toolkit root (OD-60): run
+`bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}'`
+and use what it prints (the plugin directory, else the git-clone install; never a
+directory inside the project). If it prints nothing, TK is unavailable.
 
 Use Glob on `TK/agents/*.md` to confirm. Only if BOTH roots have no agents, report the
 error field described above. Never score from memory.

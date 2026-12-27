@@ -281,6 +281,45 @@ def _decisions_sh() -> Path:
     return _lib_dir() / "decisions.sh"
 
 
+_DS_RULES = []
+
+
+def _ds_rules():
+    """The ONE rule module (arth_envfile.py next to decisions.py), lazily; None
+    when it cannot be loaded — callers then fail closed (no project write)."""
+    if not _DS_RULES:
+        mod = None
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_arth_envfile", str(_lib_dir() / "arth_envfile.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:          # noqa: BLE001
+            mod = None
+        _DS_RULES.append(mod)
+    return _DS_RULES[0]
+
+
+def _ds_project() -> Path:
+    """The project root, validated the ONE way (OD-66): CLAUDE_PROJECT_DIR only
+    when it names the cwd or its git root, else the cwd."""
+    rules = _ds_rules()
+    if rules is not None:
+        try:
+            return Path(rules.project_root() or os.getcwd())
+        except Exception:          # noqa: BLE001
+            pass
+    return Path(os.getcwd())
+
+
+def _ds_path_ok(path) -> bool:
+    """OD-63: a project path may be read or written only through the ONE rule
+    (a repo-planted link never redirects a write or feeds a read). False when
+    the rule module is absent."""
+    rules = _ds_rules()
+    return rules is not None and rules.project_path_ok(str(_ds_project()), str(path))
+
+
 def _question_file(gate: str) -> Path:
     rel = QUESTION_FILES[gate]
     lib = _lib_dir()
@@ -890,7 +929,7 @@ def _summary_for(runner: str, text: str) -> dict:
 def build_triage(args, gate: str):
     text = _read_text(args.output)
     runner = (args.runner or "").strip().lower()
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = _ds_project()
     duration = _duration(text) if args.duration is None else float(args.duration)
     is_ci = bool(args.is_ci) or bool(os.environ.get("CI")) or bool(os.environ.get("GITHUB_ACTIONS"))
     runner_id = args.runner_id or os.environ.get("RUNNER_NAME") or os.environ.get("GITHUB_RUN_ID") or ""
@@ -1387,7 +1426,7 @@ def _claude_tier_ids() -> dict:
     lib = _lib_dir()
     candidates = [Path(os.environ["CLAUDE_PLUGIN_ROOT"]) / "model-policy.yml"] if os.environ.get("CLAUDE_PLUGIN_ROOT") else []
     candidates += [lib.resolve().parent.parent / "model-policy.yml", Path.home() / ".claude-agents" / "model-policy.yml",
-                   Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()) / ".claude" / "model-policy.yml"]
+                   _ds_project() / ".claude" / "model-policy.yml"]
     for path in candidates:
         text = _read_text(path)
         block = re.search(r"(?m)^aliases:\s*\n((?:[ \t]+.*\n|\s*\n)+)", text + "\n")
@@ -1462,8 +1501,8 @@ def _effort_variant_agent(agent: str, effort: str, tier: str):
     if effort not in LANE_EFFORTS or not agent:
         return None, "advisory"
     name = f"{agent}-effort-{effort}"
-    path = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()) / ".claude" / "agents" / f"{name}.md"
-    if path.is_file() and EFFORT_VARIANT_MARKER in _read_text(path):
+    path = _ds_project() / ".claude" / "agents" / f"{name}.md"
+    if _ds_path_ok(path) and path.is_file() and EFFORT_VARIANT_MARKER in _read_text(path):
         return name, "enforced"
     return None, "advisory"
 
@@ -1778,7 +1817,7 @@ def _pr_files(files_value, diff_text: str) -> list:
 def _pr_type_table(title: str, labels: list, commits: list) -> str:
     """Today's /review-pr Step 1 label/title table; `ambiguous` when it fell to the prompt."""
     lowered = {l.lower() for l in labels}
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = _ds_project()
     if lowered & _LABEL_BUG or _TITLE_BUG_RE.match(title or ""):
         return "bug"
     if (project / ".claude" / ".fix-scope-lock.json").is_file() or (project / ".claude" / ".fix-behavior-contract.md").is_file():
@@ -2245,16 +2284,17 @@ def _fmt_conf(value: float) -> str:
 
 
 def _pending_path() -> Path:
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = _ds_project()
     return project / ".claude" / PENDING_OUTCOMES
 
 
 def _pending_append(pr: int, gate: str, ids: dict) -> None:
     import datetime
     path = _pending_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not _ds_path_ok(path):
+        return
     row = {"pr": pr, "gate": gate, "ids": ids, "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    with open(path, "a", encoding="utf-8") as fh:
+    with _ds_rules().safe_open(str(_ds_project()), str(path), "a") as fh:
         fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
 
 
@@ -2262,6 +2302,9 @@ PENDING_NAMES = (".decisions-pending-outcomes.jsonl", ".jev-pending-outcomes.jso
 
 
 def _pending_lines(path: Path) -> list:
+    # OD-63 read side: a linked pending ledger is never read
+    if not _ds_path_ok(path):
+        return []
     try:
         return path.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -2300,7 +2343,9 @@ def _pending_take(pr: int, gate: str):
             continue
         keep.append(line)
     if found is not None:
-        path.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
+        if _ds_path_ok(path):
+            with _ds_rules().safe_open(str(_ds_project()), str(path), "w") as fh:
+                fh.write("".join(x + "\n" for x in keep))
         return found
     done = {r.get("resolved") for r in (_pending_row(l) for l in lines) if isinstance(r, dict) and "resolved" in r}
     for legacy in (path.with_name(n) for n in PENDING_NAMES if n != path.name):
@@ -2312,8 +2357,9 @@ def _pending_take(pr: int, gate: str):
             if key in done:
                 continue
             import datetime
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
+            if not _ds_path_ok(path):
+                return row["ids"]
+            with _ds_rules().safe_open(str(_ds_project()), str(path), "a") as fh:
                 fh.write(json.dumps({"resolved": key, "ts": datetime.datetime.now(datetime.timezone.utc)
                                      .strftime("%Y-%m-%dT%H:%M:%SZ")}, sort_keys=True) + "\n")
             return row["ids"]
@@ -2608,7 +2654,17 @@ def run_gate(args) -> int:
             extra["rule"] = state["rule_id"]
         debug = _env_alias("ARTH_DECISIONS_STATE_DEBUG_OUT", "JEV_STATE_DEBUG_OUT") or None  # legacy alias
         if debug:
-            Path(debug).write_text(_canon(state), encoding="utf-8")
+            # OD-63/OD-66: the value can come from a project's settings env, so it
+            # is written only OUTSIDE the project, never through a link (O_NOFOLLOW).
+            try:
+                dp = os.path.abspath(debug)
+                proj = os.path.realpath(str(_ds_project()))
+                if not os.path.realpath(dp).startswith(proj.rstrip(os.sep) + os.sep):
+                    fd = os.open(dp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(_canon(state))
+            except OSError:
+                pass
         if gate == "kb_dedupe" and not state["existing"]:
             return _emit("append", {})          # local fast path: nothing to be a duplicate of
         fast = _lane_fast_path(args) if gate == "spawn_lane" else None
@@ -2668,7 +2724,7 @@ LOG_NAMES = ("decisions.jsonl", "jev-decisions.jsonl")  # legacy alias
 
 
 def _log_path() -> Path:
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = _ds_project()
     state = _env_alias("ARTH_DECISIONS_STATE_DIR", "JEV_STATE_DIR", ".claude")  # legacy alias
     return project / state / "qa-knowledge" / "decisions.jsonl"
 
@@ -2677,6 +2733,8 @@ def _log_row(decision_id: str):
     """The row from the canonical log, else from the legacy log (read-only)."""
     canonical = _log_path()
     for path in [canonical] + [canonical.with_name(n) for n in LOG_NAMES if n != canonical.name]:
+        if not _ds_path_ok(path):        # OD-63 read side: no linked log
+            continue
         try:
             with open(path, encoding="utf-8") as fh:
                 for line in fh:
@@ -2949,7 +3007,7 @@ def _router_outcome(ids: dict, args) -> None:
     gates = ""
     if result == "ok_first_try" and args.gates_passed is not None:
         gates = "true" if _bool_arg(args.gates_passed) else "false"
-    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = _ds_project()
     evaluation_id = _clip(_read_text(project / EVAL_ATTEMPT_FILE).strip(), 128)
     env = dict(os.environ, ARTH_ROUTER_IDEMPOTENCY_KEY=f"spawn-lane:{decisions_id}"[:128])
     if result == "retried":

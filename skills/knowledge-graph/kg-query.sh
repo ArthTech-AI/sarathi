@@ -7,6 +7,16 @@
 
 set -euo pipefail
 
+# Self-location (OD-54): resolve THIS script's symlink first, then its directory
+# with pwd -P, so toolkit siblings are found from the real file, never the cwd.
+_arth_self="${BASH_SOURCE[0]}"
+while [ -L "$_arth_self" ]; do _arth_link="$(readlink "$_arth_self" 2>/dev/null || true)"; [ -n "$_arth_link" ] || break; case "$_arth_link" in /*) _arth_self="$_arth_link" ;; *) _arth_self="${_arth_self%/*}/$_arth_link" ;; esac; done
+_arth_dir="${_arth_self%/*}"; [ "$_arth_dir" = "$_arth_self" ] && _arth_dir="."
+ARTH_SELF_DIR="$(cd "$_arth_dir" && pwd -P)"   # builtins only: works with an empty PATH
+unset _arth_dir
+unset _arth_self _arth_link
+
+
 KB_DIR=".claude/knowledge/shared"
 GRAPH_DIR=".claude/knowledge/graph"
 GRAPH_FILE="${GRAPH_DIR}/graph.jsonl"
@@ -56,15 +66,24 @@ fi
 # (markdown blocks on stdout, exit 0). ANY failure — lib or CLI missing,
 # tier off, store down, empty result — falls through to the lexical path
 # below, so callers and existing installs see no behavior change.
-# CLAUDE_PLUGIN_ROOT is set only for hook processes, never in the Bash tool, so
-# also look next to this script (<root>/skills/knowledge-graph → <root>/skills/_lib).
-_MEM_LIB="${ARTH_MEMORY_LIB:-${CLAUDE_PLUGIN_ROOT:-.claude}/skills/_lib/arth-memory.sh}"
-if [ -z "${ARTH_MEMORY_LIB:-}" ] && [ ! -f "$_MEM_LIB" ]; then
-    _MEM_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd)/arth-memory.sh"
-fi
+# The lib sits next to this script's REAL location (<root>/skills/knowledge-graph →
+# <root>/skills/_lib), never an env override or the project's .claude/ (a cloned repo
+# controls both; #789 hostile-repo pass, OD-47/OD-60).
+_MEM_LIB="$ARTH_SELF_DIR/../_lib/arth-memory.sh"
 if [[ -n "$QUERY" && -f "$_MEM_LIB" ]]; then
     _mem_mode=$(bash "$_MEM_LIB" mode 2>/dev/null || echo off)
     _mem_bin="${ARTH_MEMORY_QUERY_BIN:-arth-memory-query}"
+    # A command name (looked up on PATH), or an ABSOLUTE path outside the project:
+    # an env value can come from a project's settings, and a relative path or one
+    # inside the project would run a file the repo ships (#789 hostile-repo pass).
+    case "$_mem_bin" in
+        "") _mem_bin=arth-memory-query ;;
+        /*) _mb_dir="$(cd "${_mem_bin%/*}" 2>/dev/null && pwd -P)" || _mb_dir=""
+            _mb_proj="$(pwd -P)"
+            case "$_mb_dir/" in ""/|"$_mb_proj"/*) _mem_bin=arth-memory-query ;; esac
+            unset _mb_dir _mb_proj ;;
+        */*) _mem_bin=arth-memory-query ;;
+    esac
     if [[ "$_mem_mode" != "off" ]] && command -v "$_mem_bin" &>/dev/null; then
         _mem_scope="${ARTH_MEMORY_SCOPE_KEY:-$(bash "$_MEM_LIB" scope-key 2>/dev/null || echo "")}"
         _mem_group=$(bash "$_MEM_LIB" group-id 2>/dev/null || echo "")
@@ -140,7 +159,7 @@ if [[ -z "$QUERY" ]]; then
     exit 0
 fi
 
-python3 - "$GRAPH_FILE" "$QUERY" "$TOP_N" "$THRESHOLD" "$FILTER_TYPE" "$DEBUG" "$MAX_TOKENS" "$CHARS_PER_TOKEN" "$STOPWORDS" <<'PYEOF'
+python3 -I - "$GRAPH_FILE" "$QUERY" "$TOP_N" "$THRESHOLD" "$FILTER_TYPE" "$DEBUG" "$MAX_TOKENS" "$CHARS_PER_TOKEN" "$STOPWORDS" <<'PYEOF'
 import sys, json, re
 
 graph_file      = sys.argv[1]

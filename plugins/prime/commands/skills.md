@@ -36,13 +36,14 @@ of available categories.
 ```bash
 # $1 (optional) = category name or keyword filter
 FILTER="${1:-}"
-TOOLKIT="$HOME/.claude-agents"
-[ -d "$TOOLKIT" ] || TOOLKIT="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")/../.." 2>/dev/null && pwd)"
+# Toolkit root ONLY through the one resolver (OD-60): never a copy inside the
+# project, never a path built from this document's own location.
+TOOLKIT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')" || { echo "skills catalog: toolkit not found (install Arth as a plugin, or set toolkit_dir in ~/.arthai/config.json)"; exit 0; }
 MANIFEST="$TOOLKIT/portable.manifest"
 INSTALL="$TOOLKIT/install.sh"
 [ -f "$MANIFEST" ] || { echo "skills catalog: manifest not found at $MANIFEST"; exit 0; }
 
-python3 - "$FILTER" "$MANIFEST" "$INSTALL" <<'PY'
+python3 -I - "$FILTER" "$MANIFEST" "$INSTALL" <<'PY'
 import sys, os, re
 flt = sys.argv[1].strip().lower()
 manifest, install = sys.argv[2], sys.argv[3]

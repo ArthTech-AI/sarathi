@@ -200,11 +200,12 @@ The counter lives at `.claude/.skill-usage.json`:
 }
 ```
 
-Skills increment via `.claude/skills/_lib/usage-counter.sh` at Phase 0:
+Skills increment via the toolkit's `skills/_lib/usage-counter.sh` (under the one
+resolved toolkit root, OD-60) at Phase 0:
 
 ```bash
-COUNT=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" increment "$SKILL_NAME")
-TIER=$(bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/usage-counter.sh" should-show-ladder "$SKILL_NAME")
+COUNT=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" increment "$SKILL_NAME")
+TIER=$(bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/usage-counter.sh" should-show-ladder "$SKILL_NAME")
 # TIER ∈ {flashy, dim, escalation, explicit-flag}
 ```
 

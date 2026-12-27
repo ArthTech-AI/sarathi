@@ -14,11 +14,19 @@ set -euo pipefail
 # set, decode stdin into them so the rest of this hook is unchanged; callers
 # that set them (the Codex adapter, tests) keep working. `read -t 1`: an
 # inherited stdin that never closes cannot wedge the hook.
+# Toolkit code only through the ONE resolver, Python only through arth_py (OD-47):
+# hooks/lib/arth-toolkit.sh, found next to this hook's REAL file (symlinks followed).
+_arth_boot="${BASH_SOURCE[0]}"
+while [ -L "$_arth_boot" ]; do _arth_bl="$(readlink "$_arth_boot" 2>/dev/null || true)"; [ -n "$_arth_bl" ] || break; case "$_arth_bl" in /*) _arth_boot="$_arth_bl" ;; *) _arth_boot="$(dirname "$_arth_boot")/$_arth_bl" ;; esac; done
+# shellcheck source=/dev/null
+if . "$(cd "$(dirname "$_arth_boot")" 2>/dev/null && pwd -P)/lib/arth-toolkit.sh" 2>/dev/null; then arth_tk_init "${BASH_SOURCE[0]}" || arth_tk_unresolved; else printf '%s\n' "Arth: toolkit code not found next to this hook (a copy inside the project?), so it runs nothing. Fix: install Arth as a plugin, or set \"toolkit_dir\" in ~/.arthai/config.json and re-run the installer." >&2; [ "${_arth_deny:-}" = 1 ] && exit 2; exit 0; fi
+unset _arth_boot _arth_bl
+
 if [ -z "${CLAUDE_TOOL_INPUT:-}${CLAUDE_TOOL_INPUT_COMMAND:-}${CLAUDE_TOOL_INPUT_FILE_PATH:-}" ] && [ ! -t 0 ]; then
     _hook_stdin=""
     IFS= read -r -d '' -t 1 _hook_stdin || true
     if [ -n "$_hook_stdin" ] && command -v python3 >/dev/null 2>&1; then
-        eval "$(printf '%s' "$_hook_stdin" | python3 -c '
+        eval "$(printf '%s' "$_hook_stdin" | arth_py -c '
 import json, shlex, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -67,7 +75,7 @@ case "${CLAUDE_HOOK_EVENT_NAME:-}" in PostToolUse|PostToolUseFailure)
         local rc=$?
         exec 1>&3 3>&-
         if [ -s "$_ctx_buf" ]; then
-            python3 -c '
+            arth_py -c '
 import json, sys
 t = sys.stdin.read().strip()
 if len(t) > 2000:
@@ -85,10 +93,18 @@ esac
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
+# OFF by default (OD-35): linting runs code the project controls (configs,
+# plugins). The user turns it on per project in ~/.arthai/config.json, never in a
+# repo file: {"post_edit_lint": ["/abs/path/to/project"]}. /qa and /precheck still
+# lint when the user runs them.
+_lint_lib="$(arth_tk_path skills/_lib/arth_envfile.py)"
+[ -n "$_lint_lib" ] || exit 0
+arth_py "$_lint_lib" opt-in post_edit_lint "$PROJECT_DIR" >/dev/null 2>&1 || exit 0
+
 # Extract file path
 FILE_PATH="${CLAUDE_TOOL_INPUT_FILE_PATH:-}"
 if [ -z "$FILE_PATH" ] && [ -n "${CLAUDE_TOOL_INPUT:-}" ]; then
-    FILE_PATH=$(echo "$CLAUDE_TOOL_INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('file_path',''))" 2>/dev/null) || true
+    FILE_PATH=$(echo "$CLAUDE_TOOL_INPUT" | arth_py -c "import json,sys; print(json.load(sys.stdin).get('file_path',''))" 2>/dev/null) || true
 fi
 
 [ -z "$FILE_PATH" ] && exit 0
@@ -98,16 +114,11 @@ fi
 # Python files — ruff check
 # ---------------------------------------------------------------------------
 if echo "$FILE_PATH" | grep -qE '\.py$'; then
-    # Find ruff — check project venv first, then global
+    # Opted in = the user trusts this project (OD-35), so its own ruff is used
+    # first, then the one on PATH. Without the opt-in this code never runs.
     RUFF=""
-    for candidate in \
-        "$PROJECT_DIR/backend/.venv/bin/ruff" \
-        "$PROJECT_DIR/.venv/bin/ruff" \
-        "$PROJECT_DIR/venv/bin/ruff"; do
-        if [ -x "$candidate" ]; then
-            RUFF="$candidate"
-            break
-        fi
+    for candidate in "$PROJECT_DIR/backend/.venv/bin/ruff" "$PROJECT_DIR/.venv/bin/ruff" "$PROJECT_DIR/venv/bin/ruff"; do  # OD-35 opt-in only
+        if [ -x "$candidate" ]; then RUFF="$candidate"; break; fi
     done
     [ -z "$RUFF" ] && command -v ruff &>/dev/null && RUFF="ruff"
     [ -z "$RUFF" ] && exit 0
@@ -124,43 +135,18 @@ if echo "$FILE_PATH" | grep -qE '\.py$'; then
 fi
 
 # ---------------------------------------------------------------------------
-# TypeScript/JavaScript — eslint (only if fast, single file)
+# TypeScript/JavaScript — only because the user turned post-edit lint on for
+# this project (OD-35): the project's own eslint first, then the one on PATH.
 # ---------------------------------------------------------------------------
 if echo "$FILE_PATH" | grep -qE '\.(ts|tsx|js|jsx)$'; then
-    # Only run if eslint config exists nearby
-    eslint_config=""
-    for dir in "$(dirname "$FILE_PATH")" "$PROJECT_DIR" "$PROJECT_DIR/frontend"; do
-        for cfg in ".eslintrc" ".eslintrc.js" ".eslintrc.json" ".eslintrc.yml" "eslint.config.js" "eslint.config.mjs"; do
-            if [ -f "$dir/$cfg" ]; then
-                eslint_config="$dir/$cfg"
-                break 2
-            fi
-        done
-    done
-
-    # Also check package.json for eslintConfig
-    if [ -z "$eslint_config" ]; then
-        for dir in "$(dirname "$FILE_PATH")" "$PROJECT_DIR" "$PROJECT_DIR/frontend"; do
-            if [ -f "$dir/package.json" ] && grep -q '"eslintConfig"' "$dir/package.json" 2>/dev/null; then
-                eslint_config="$dir/package.json"
-                break
-            fi
-        done
-    fi
-
-    [ -z "$eslint_config" ] && exit 0
-
-    # Use only installed project eslint; never download packages from a hook.
     ESLINT=""
     for dir in "$(dirname "$FILE_PATH")" "$PROJECT_DIR" "$PROJECT_DIR/frontend"; do
-        if [ -x "$dir/node_modules/.bin/eslint" ]; then
-            ESLINT="$dir/node_modules/.bin/eslint"
-            break
-        fi
+        if [ -x "$dir/node_modules/.bin/eslint" ]; then ESLINT="$dir/node_modules/.bin/eslint"; break; fi  # OD-35 opt-in only
     done
+    [ -z "$ESLINT" ] && command -v eslint &>/dev/null && ESLINT="eslint"
     [ -z "$ESLINT" ] && exit 0
     lint_status=0
-    errors=$("$ESLINT" "$FILE_PATH" --no-warn-ignored --format stylish 2>&1) || lint_status=$?
+    errors=$(cd "$(dirname "$FILE_PATH")" && "$ESLINT" "$FILE_PATH" --no-warn-ignored --format stylish 2>&1) || lint_status=$?
     if [ "$lint_status" -eq 0 ]; then
         echo "LINT (eslint): passed for $(basename "$FILE_PATH")"
     else

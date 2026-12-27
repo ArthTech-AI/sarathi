@@ -50,7 +50,7 @@ skill goes through the toolkit helper; it works interactively too:
 
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" file "$ROOT/.claude/plans/{feature-name}.md" <<'__ARTH_STATE_EOF__'
 <file content>
 __ARTH_STATE_EOF__
@@ -66,7 +66,7 @@ python3 -I "$LIB" remove "$ROOT/.claude/verification-pending"   # rm -f
 At the start of skill execution, write a breadcrumb:
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 printf 'implementation-plan\n' | python3 -I "$LIB" file "$ROOT/.claude/verification-pending"
 ```
 
@@ -147,8 +147,7 @@ Store as `DEBATE_MODE`.
 If the project has opted into compliance/security/testing extension packs, inject active rules into the PM + Architect + DA prompts so the plan's must-haves and task breakdown reflect applicable constraints. Zero overhead if no packs are enabled.
 
 ```bash
-source "$(pwd)/skills/_lib/extensions-context.sh" 2>/dev/null || \
-  source "${CLAUDE_PLUGIN_ROOT}/skills/_lib/extensions-context.sh" 2>/dev/null || true
+source "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/extensions-context.sh" 2>/dev/null || true
 EXT_CONTEXT=$(emit_extensions_context "implementation-plan" 2>/dev/null || echo "")
 ```
 
@@ -197,9 +196,9 @@ Attempted ONLY when both bash gates below pass — each line is a single
 trivial command (a compound block trips the Bash guard — keep each command
 trivial):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip to Knowledge Graph Query (fallback) below
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip to Knowledge Graph Query (fallback) below
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" scope-key                          # → owner/repo; becomes the compile_context scope_key arg
 ```
 If both gates pass, call `mcp__arth-memory__compile_context` with:
 - `scope_key` — the `scope-key` output above
@@ -223,9 +222,9 @@ calls made in one repo often bind the whole org. Attempted ONLY when the SAME
 status + health gates above passed, PLUS one more gate (each line trivial,
 same Bash-guard discipline):
 ```bash
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip team-scope query
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" status                            # must print "configured" — anything else → skip team-scope query
 grep -m1 '^ARTH_MEMORY_HEALTH=' .claude/.arth-memory.env 2>/dev/null   # must be ARTH_MEMORY_HEALTH=ok — anything else (or missing file) → skip team-scope query
-bash "$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/arth-memory.sh" group-id                          # must print a NON-EMPTY group id — empty → skip team-scope query silently (no team/org configured; fail-open)
+bash "$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/arth-memory.sh" group-id                          # must print a NON-EMPTY group id — empty → skip team-scope query silently (no team/org configured; fail-open)
 ```
 If all three pass, ALSO call `mcp__arth-memory__compile_context` with:
 - `scope_level: "team"`
@@ -247,8 +246,7 @@ unhealthy, or returned nothing above):**
 Query the knowledge graph for conventions, patterns, and domain rules relevant to this feature:
 
 ```bash
-KG_SCRIPT="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-query.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_SCRIPT" ] || KG_SCRIPT=".claude/skills/knowledge-graph/kg-query.sh"   # symlink install
+KG_SCRIPT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-query.sh"   # toolkit root from the one resolver (OD-60)
 kg_result=$("$KG_SCRIPT" "<3-5 keywords from feature-name and FEATURE_BRIEF>" --top 10 --threshold 0.3 2>/dev/null)
 kg_exit=$?
 ```
@@ -650,10 +648,9 @@ If the PRD references a design spec but `.claude/specs/{feature-name}-design.htm
 Before including the "Design References" section, run the prd_hash compare:
 
 ```bash
-# Prefer the plugin root when running as an installed marketplace plugin
-# (the lib is shipped under ${CLAUDE_PLUGIN_ROOT}/hooks/lib/); fall back to the
-# repo root for local/dev installs. (issue #451)
-TOOLKIT_ROOT="$(r="${CLAUDE_PLUGIN_ROOT}"; echo "${r:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}")"
+# The ONE resolved toolkit root (OD-60): the plugin root on a marketplace install
+# (the lib ships under hooks/lib/), else the git-clone install; never the project.
+TOOLKIT_ROOT="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')"
 source "$TOOLKIT_ROOT/hooks/lib/design-spec-drift.sh"
 if ! compare_prd_hash "{feature-name}" ".claude/specs"; then
     # Mismatch detected — include the warning shown at the top of this section
@@ -772,7 +769,7 @@ Wait for output. Display verbatim — PASS, GAPS FOUND, or INCONCLUSIVE. Do NOT 
 After the verifier runs:
 ```bash
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"; cd "$ROOT" || exit 1
-LIB="$(echo "${CLAUDE_PLUGIN_ROOT}" | sed 's|^$|.claude|')/skills/_lib/state-write.py"
+LIB="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/_lib/state-write.py"
 python3 -I "$LIB" remove "$ROOT/.claude/verification-pending" 2>/dev/null || true
 ```
 
@@ -781,8 +778,7 @@ python3 -I "$LIB" remove "$ROOT/.claude/verification-pending" 2>/dev/null || tru
 Persist the locked plan and any high-signal decisions/patterns/domain rules surfaced during the debate so future planning runs can surface them:
 
 ```bash
-KG_WRITE="${CLAUDE_PLUGIN_ROOT}/skills/knowledge-graph/kg-write.sh"   # plugin install: Claude Code substitutes the root at load
-[ -f "$KG_WRITE" ] || KG_WRITE=".claude/skills/knowledge-graph/kg-write.sh"   # symlink install
+KG_WRITE="$(bash "$(echo '${CLAUDE_PLUGIN_ROOT}' | sed "s|^[$].*|$HOME/.claude-agents|")/hooks/lib/arth-toolkit.sh" root '${CLAUDE_PLUGIN_ROOT}')/skills/knowledge-graph/kg-write.sh"   # toolkit root from the one resolver (OD-60)
 [ -x "$KG_WRITE" ] && "$KG_WRITE" decision "implementation plan locked: {feature-name}" "implementation-plan" 2>/dev/null || true
 ```
 
